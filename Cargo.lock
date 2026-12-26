@@ -130,8 +130,10 @@ dependencies = [
  "base64",
  "chrom-model",
  "flate2",
+ "osi-ms-core",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror",
 ]
 
@@ -354,6 +356,25 @@ name = "once_cell_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
+
+[[package]]
+name = "osi-memfs"
+version = "0.1.0"
+source = "git+https://github.com/jameshyojaelee/osi?rev=53e98c7e2a3295695a562bc2b4a2ab363e4feda2#53e98c7e2a3295695a562bc2b4a2ab363e4feda2"
+
+[[package]]
+name = "osi-ms-core"
+version = "0.1.0"
+source = "git+https://github.com/jameshyojaelee/osi?rev=53e98c7e2a3295695a562bc2b4a2ab363e4feda2#53e98c7e2a3295695a562bc2b4a2ab363e4feda2"
+dependencies = [
+ "base64",
+ "flate2",
+ "libc",
+ "osi-memfs",
+ "serde",
+ "sha2",
+ "thiserror",
+]
 
 [[package]]
 name = "pin-project-lite"

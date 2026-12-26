@@ -1,0 +1,20 @@
+{
+  "name": "chromsmith",
+  "version": "0.1.0",
+  "private": true,
+  "description": "ChromSmith - Open-Source Liquid Purification, Analytical/Biologics HPLC & LC-MS Chromatography Studio (Bio for Humanity)",
+  "license": "MIT",
+  "packageManager": "pnpm@10.0.0",
+  "engines": {
+    "node": ">=20.0.0",
+    "pnpm": ">=9.0.0"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @chromsmith/desktop dev",
+    "typecheck": "pnpm --filter @chromsmith/desktop typecheck",
+    "build": "pnpm --filter @chromsmith/desktop build",
+    "check:rust": "cargo check --workspace",
+    "test:rust": "cargo test --workspace",
+    "check:deny": "cargo deny check licenses bans sources"
+  }
+}

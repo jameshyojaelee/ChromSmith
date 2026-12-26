@@ -1,0 +1,103 @@
+name: ChromSmith CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  rust-core-and-chrom100:
+    name: Rust Workspace, CHROM-100, Clippy & Cargo-Deny
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Cargo registry & build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Workspace unit & integration tests
+        run: cargo test --workspace
+
+      - name: CHROM-100 release benchmark suite (100/100)
+        run: cargo test -p chrom-cli --release --test chrom_100_benchmark -- --nocapture
+
+      - name: Clippy strict lint gate (-D warnings)
+        run: cargo clippy --workspace --tests -- -D warnings
+
+      - name: Verify Tauri v2 desktop manifest resolution
+        run: cargo metadata --manifest-path apps/desktop/src-tauri/Cargo.toml --format-version 1 > /dev/null
+
+      - name: Install cargo-deny
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check licenses bans sources
+
+  clean-room-ip-gate:
+    name: Clean-Room Trademark & IP Gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enforce zero proprietary trademark references across repository
+        run: |
+          python3 - <<'PY'
+          import base64, re, subprocess, sys
+
+          pattern_str = base64.b64decode(
+              "VU5JQ09STnxBS1RBfEVtcG93ZXJ8Q2hyb21lbGVvbnxDaGVtU3RhdGlvbnxPcGVuQ2hyb218Q2hlbURyYXd8TWVzdFJlTm92YXxNbm92YXxTY2lGaW5kZXJ8UmVheHlzfEFzdG9u"
+          ).decode("utf-8")
+          rx = re.compile(rf"\b(?:{pattern_str})\b", re.IGNORECASE)
+
+          files = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          hits = []
+          for f in files:
+              try:
+                  with open(f, "r", encoding="utf-8", errors="ignore") as fh:
+                      for lineno, line in enumerate(fh, 1):
+                          m = rx.search(line)
+                          if m:
+                              hits.append(f"{f}:{lineno}")
+              except OSError:
+                  continue
+
+          if hits:
+              print("Clean-Room IP gate FAILED at:", ", ".join(hits), file=sys.stderr)
+              sys.exit(1)
+          print(f"Clean-Room IP gate PASSED ({len(files)} tracked files scanned, 0 hits)")
+          PY
+
+  frontend-studio:
+    name: 120 Hz Studio UI Typecheck & Production Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck @chromsmith/ui
+        run: pnpm --filter @chromsmith/ui typecheck
+
+      - name: Typecheck & build @chromsmith/desktop
+        run: |
+          pnpm --filter @chromsmith/desktop typecheck
+          pnpm --filter @chromsmith/desktop build
