@@ -1,0 +1,19 @@
+[package]
+name = "chrom-render"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+description = "Deterministic pure-Rust publication SVG (osi.panel.svg/1 with SVG firewall) and Vector PDF 1.4 renderer for ChromSmith"
+
+[dependencies]
+chrom-dsp = { path = "../chrom-dsp" }
+chrom-model = { path = "../chrom-model" }
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

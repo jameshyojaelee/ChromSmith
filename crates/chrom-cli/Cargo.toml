@@ -1,0 +1,27 @@
+[package]
+name = "chrom-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+description = "Headless CLI and CHROM-100 analytical & security benchmark suite for ChromSmith"
+
+[[bin]]
+name = "chromsmith"
+path = "src/main.rs"
+
+[dependencies]
+chrom-dsp = { path = "../chrom-dsp" }
+chrom-engine = { path = "../chrom-engine" }
+chrom-io = { path = "../chrom-io" }
+chrom-model = { path = "../chrom-model" }
+chrom-render = { path = "../chrom-render" }
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

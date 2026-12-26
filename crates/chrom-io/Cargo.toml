@@ -1,0 +1,21 @@
+[package]
+name = "chrom-io"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+description = "Clean-room pure-Rust parsers for purification ZIP/CFB archives, ANDI-Chrom NetCDF-3, CSV/TSV, Allotrope ASM, mzML, and closed-vendor detection"
+
+[dependencies]
+base64.workspace = true
+chrom-model = { path = "../chrom-model" }
+flate2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

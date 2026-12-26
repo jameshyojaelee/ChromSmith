@@ -1,0 +1,634 @@
+use std::collections::BTreeMap;
+
+use chrom_model::{
+    AxisUnit, ChannelKind, ChromChannel, ChromRun, ColumnMetadata, DelayVolumeConfig, Modality,
+    POSTURE_NOTICE, SampleMetadata, TimeVolumeMap, sha256_hex,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::error::ChromIoError;
+use crate::limits::IoLimits;
+
+const NC_DIMENSION: u32 = 10;
+const NC_VARIABLE: u32 = 11;
+const NC_ATTRIBUTE: u32 = 12;
+
+const NC_BYTE: u32 = 1;
+const NC_CHAR: u32 = 2;
+const NC_SHORT: u32 = 3;
+const NC_INT: u32 = 4;
+const NC_FLOAT: u32 = 5;
+const NC_DOUBLE: u32 = 6;
+
+/// Integrated peak record stored in an ASTM E1947 / ANDI-Chrom `.cdf` file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AndiPeakRecord {
+    pub retention_time: f64,
+    pub area: f64,
+}
+
+/// Parsed ASTM E1947 / ANDI-Chrom `.cdf` dataset alongside its normalized `ChromRun`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AndiParsedRun {
+    pub cdf_version: u8,
+    pub detector_unit: String,
+    pub retention_unit: String,
+    pub actual_delay_time: f64,
+    pub actual_sampling_interval: f64,
+    pub actual_run_time_length: f64,
+    pub peaks: Vec<AndiPeakRecord>,
+    pub run: ChromRun,
+}
+
+/// Specification for writing a clean-room synthetic ANDI-Chrom NetCDF-3 (`.cdf`) fixture.
+#[derive(Debug, Clone)]
+pub struct SyntheticAndiCdfSpec {
+    pub title: String,
+    pub detector_unit: String,
+    pub retention_unit: String,
+    pub actual_delay_time: f64,
+    pub actual_sampling_interval: f64,
+    pub ordinate_values: Vec<f32>,
+    pub peak_retention_time: Vec<f32>,
+    pub peak_area: Vec<f32>,
+}
+
+/// Clean-room pure-Rust NetCDF-3 (CDF-1 classic 32-bit & CDF-2 64-bit offset) parser
+/// for ASTM E1947 / ANDI-Chrom `.cdf` chromatography files.
+#[derive(Debug, Default)]
+pub struct AndiChromCdf;
+
+#[derive(Debug, Clone)]
+struct NcVar {
+    name: String,
+    dim_ids: Vec<usize>,
+    nc_type: u32,
+    vsize: u32,
+    begin: u64,
+}
+
+impl AndiChromCdf {
+    /// Parse a NetCDF-3 (`.cdf`) byte buffer under strict `IoLimits`.
+    pub fn parse_bytes(bytes: &[u8], limits: &IoLimits) -> Result<AndiParsedRun, ChromIoError> {
+        if bytes.len() > limits.max_file_bytes {
+            return Err(ChromIoError::DecompressionBomb(format!(
+                "CDF size {} exceeds max_file_bytes {}",
+                bytes.len(),
+                limits.max_file_bytes
+            )));
+        }
+        if bytes.len() < 8 {
+            return Err(ChromIoError::TruncatedInput(
+                "NetCDF-3 header shorter than 8 bytes".into(),
+            ));
+        }
+        if &bytes[0..3] != b"CDF" {
+            return Err(ChromIoError::InvalidNetCdf(
+                "missing 'CDF' magic signature".into(),
+            ));
+        }
+        let version = bytes[3];
+        if version != 1 && version != 2 {
+            return Err(ChromIoError::InvalidNetCdf(format!(
+                "unsupported NetCDF version byte {version} (expected 1 or 2)"
+            )));
+        }
+
+        let mut cur = 4usize;
+        let _numrecs = read_u32_be(bytes, &mut cur)?;
+
+        // Dimension list
+        let mut dims: Vec<(String, u32)> = Vec::new();
+        let dim_tag = read_u32_be(bytes, &mut cur)?;
+        if dim_tag == NC_DIMENSION {
+            let n_dims = read_u32_be(bytes, &mut cur)? as usize;
+            if n_dims > 4096 {
+                return Err(ChromIoError::InvalidNetCdf("excessive dimension count".into()));
+            }
+            for _ in 0..n_dims {
+                let name = read_nc_string(bytes, &mut cur)?;
+                let len = read_u32_be(bytes, &mut cur)?;
+                dims.push((name, len));
+            }
+        } else if dim_tag == 0 {
+            let _zero = read_u32_be(bytes, &mut cur)?;
+        } else {
+            return Err(ChromIoError::InvalidNetCdf(format!(
+                "unexpected dimension list tag {dim_tag}"
+            )));
+        }
+
+        // Global attribute list
+        let global_attrs = read_attr_list(bytes, &mut cur)?;
+
+        // Variable list
+        let mut vars: BTreeMap<String, NcVar> = BTreeMap::new();
+        let var_tag = read_u32_be(bytes, &mut cur)?;
+        if var_tag == NC_VARIABLE {
+            let n_vars = read_u32_be(bytes, &mut cur)? as usize;
+            if n_vars > 4096 {
+                return Err(ChromIoError::InvalidNetCdf("excessive variable count".into()));
+            }
+            for _ in 0..n_vars {
+                let name = read_nc_string(bytes, &mut cur)?;
+                let n_vdims = read_u32_be(bytes, &mut cur)? as usize;
+                let mut dim_ids = Vec::with_capacity(n_vdims);
+                for _ in 0..n_vdims {
+                    let did = read_u32_be(bytes, &mut cur)? as usize;
+                    if did >= dims.len() {
+                        return Err(ChromIoError::InvalidNetCdf(format!(
+                            "variable '{name}' references out-of-range dim {did}"
+                        )));
+                    }
+                    dim_ids.push(did);
+                }
+                let _vattrs = read_attr_list(bytes, &mut cur)?;
+                let nc_type = read_u32_be(bytes, &mut cur)?;
+                let vsize = read_u32_be(bytes, &mut cur)?;
+                let begin = if version == 2 {
+                    read_u64_be(bytes, &mut cur)?
+                } else {
+                    read_u32_be(bytes, &mut cur)? as u64
+                };
+                vars.insert(
+                    name.clone(),
+                    NcVar {
+                        name,
+                        dim_ids,
+                        nc_type,
+                        vsize,
+                        begin,
+                    },
+                );
+            }
+        } else if var_tag == 0 {
+            let _zero = read_u32_be(bytes, &mut cur)?;
+        } else {
+            return Err(ChromIoError::InvalidNetCdf(format!(
+                "unexpected variable list tag {var_tag}"
+            )));
+        }
+
+        let ordinate = read_var_f64_vec(
+            bytes,
+            vars.get("ordinate_values").ok_or_else(|| {
+                ChromIoError::MissingRequiredSeries("ANDI-Chrom missing 'ordinate_values'".into())
+            })?,
+            &dims,
+            limits.max_points_per_channel,
+        )?;
+
+        let actual_delay_time = vars
+            .get("actual_delay_time")
+            .map(|v| read_var_f64_vec(bytes, v, &dims, 16))
+            .transpose()?
+            .and_then(|v| v.first().copied())
+            .unwrap_or(0.0);
+
+        let actual_sampling_interval = vars
+            .get("actual_sampling_interval")
+            .map(|v| read_var_f64_vec(bytes, v, &dims, 16))
+            .transpose()?
+            .and_then(|v| v.first().copied())
+            .unwrap_or(1.0);
+        if actual_sampling_interval <= 0.0 || !actual_sampling_interval.is_finite() {
+            return Err(ChromIoError::InvalidNetCdf(
+                "actual_sampling_interval must be positive and finite".into(),
+            ));
+        }
+
+        let actual_run_time_length = vars
+            .get("actual_run_time_length")
+            .map(|v| read_var_f64_vec(bytes, v, &dims, 16))
+            .transpose()?
+            .and_then(|v| v.first().copied())
+            .unwrap_or_else(|| {
+                actual_delay_time + (ordinate.len().saturating_sub(1) as f64) * actual_sampling_interval
+            });
+
+        let detector_unit = global_attrs
+            .get("detector_unit")
+            .cloned()
+            .unwrap_or_else(|| "mAU".into());
+        let retention_unit = global_attrs
+            .get("retention_unit")
+            .cloned()
+            .unwrap_or_else(|| "seconds".into());
+        let title = global_attrs
+            .get("experiment_title")
+            .cloned()
+            .unwrap_or_else(|| "ANDI-Chrom Run".into());
+
+        // Optional peak table
+        let peak_rts = vars
+            .get("peak_retention_time")
+            .map(|v| read_var_f64_vec(bytes, v, &dims, 100_000))
+            .transpose()?
+            .unwrap_or_default();
+        let peak_areas = vars
+            .get("peak_area")
+            .map(|v| read_var_f64_vec(bytes, v, &dims, 100_000))
+            .transpose()?
+            .unwrap_or_default();
+        let mut peaks = Vec::new();
+        for (&rt, &area) in peak_rts.iter().zip(peak_areas.iter()) {
+            peaks.push(AndiPeakRecord {
+                retention_time: rt,
+                area,
+            });
+        }
+
+        let is_seconds = retention_unit.to_ascii_lowercase().starts_with("sec");
+        let x_unit = if is_seconds {
+            AxisUnit::Seconds
+        } else {
+            AxisUnit::Minutes
+        };
+        let x: Vec<f64> = (0..ordinate.len())
+            .map(|i| actual_delay_time + (i as f64) * actual_sampling_interval)
+            .collect();
+
+        let t0_min = if is_seconds {
+            actual_delay_time / 60.0
+        } else {
+            actual_delay_time
+        };
+        let t1_min = if is_seconds {
+            actual_run_time_length / 60.0
+        } else {
+            actual_run_time_length
+        };
+
+        let raw_sha256 = sha256_hex(bytes);
+        let run = ChromRun {
+            id: format!("andi-{}", &raw_sha256[..8]),
+            title: title.clone(),
+            raw_sha256,
+            modality: Modality::AnalyticalHplc,
+            channels: vec![ChromChannel {
+                id: "andi_detector".into(),
+                name: format!("ANDI Detector ({detector_unit})"),
+                kind: ChannelKind::UvAbsorbance {
+                    wavelength_nm: 254.0,
+                },
+                x_unit,
+                y_unit: detector_unit.clone(),
+                x,
+                y: ordinate,
+                pda: None,
+            }],
+            fractions: Vec::new(),
+            events: Vec::new(),
+            time_volume_map: TimeVolumeMap::from_constant_flow(
+                t0_min,
+                t1_min.max(t0_min + 1.0),
+                1.0,
+                t0_min,
+            )?,
+            delay_config: DelayVolumeConfig::default(),
+            column: ColumnMetadata::default(),
+            sample: SampleMetadata {
+                sample_id: "andi-sample".into(),
+                name: title,
+                ..SampleMetadata::default()
+            },
+            posture_notice: POSTURE_NOTICE.to_string(),
+        };
+        run.validate_finite()?;
+
+        Ok(AndiParsedRun {
+            cdf_version: version,
+            detector_unit,
+            retention_unit,
+            actual_delay_time,
+            actual_sampling_interval,
+            actual_run_time_length,
+            peaks,
+            run,
+        })
+    }
+}
+
+/// Write a clean-room synthetic NetCDF-3 (`.cdf`) file in either CDF-1 (classic 32-bit)
+/// or CDF-2 (64-bit offset) format.
+pub fn write_synthetic_andi_cdf(
+    spec: &SyntheticAndiCdfSpec,
+    version_64bit: bool,
+) -> Result<Vec<u8>, ChromIoError> {
+    let n_pts = spec.ordinate_values.len() as u32;
+    let n_peaks = spec.peak_retention_time.len().min(spec.peak_area.len()) as u32;
+    let run_len = spec.actual_delay_time
+        + (spec.ordinate_values.len().saturating_sub(1) as f64) * spec.actual_sampling_interval;
+
+    // Assemble variable raw payloads
+    struct VarPayload {
+        name: &'static str,
+        dim_ids: Vec<u32>,
+        nc_type: u32,
+        data: Vec<u8>,
+    }
+
+    let mut payloads = vec![
+        VarPayload {
+            name: "actual_delay_time",
+            dim_ids: vec![],
+            nc_type: NC_FLOAT,
+            data: (spec.actual_delay_time as f32).to_be_bytes().to_vec(),
+        },
+        VarPayload {
+            name: "actual_sampling_interval",
+            dim_ids: vec![],
+            nc_type: NC_FLOAT,
+            data: (spec.actual_sampling_interval as f32).to_be_bytes().to_vec(),
+        },
+        VarPayload {
+            name: "actual_run_time_length",
+            dim_ids: vec![],
+            nc_type: NC_FLOAT,
+            data: (run_len as f32).to_be_bytes().to_vec(),
+        },
+        VarPayload {
+            name: "ordinate_values",
+            dim_ids: vec![0],
+            nc_type: NC_FLOAT,
+            data: spec
+                .ordinate_values
+                .iter()
+                .flat_map(|v| v.to_be_bytes())
+                .collect(),
+        },
+    ];
+    if n_peaks > 0 {
+        payloads.push(VarPayload {
+            name: "peak_retention_time",
+            dim_ids: vec![1],
+            nc_type: NC_FLOAT,
+            data: spec
+                .peak_retention_time
+                .iter()
+                .take(n_peaks as usize)
+                .flat_map(|v| v.to_be_bytes())
+                .collect(),
+        });
+        payloads.push(VarPayload {
+            name: "peak_area",
+            dim_ids: vec![1],
+            nc_type: NC_FLOAT,
+            data: spec
+                .peak_area
+                .iter()
+                .take(n_peaks as usize)
+                .flat_map(|v| v.to_be_bytes())
+                .collect(),
+        });
+    }
+
+    // Two-pass header encoding so variable `begin` offsets are exact!
+    let mut header = Vec::new();
+    header.extend_from_slice(b"CDF");
+    header.push(if version_64bit { 2 } else { 1 });
+    header.extend_from_slice(&0u32.to_be_bytes()); // numrecs = 0
+
+    // Dimensions
+    header.extend_from_slice(&NC_DIMENSION.to_be_bytes());
+    let dim_count = if n_peaks > 0 { 2u32 } else { 1u32 };
+    header.extend_from_slice(&dim_count.to_be_bytes());
+    write_nc_string(&mut header, "point_number");
+    header.extend_from_slice(&n_pts.to_be_bytes());
+    if n_peaks > 0 {
+        write_nc_string(&mut header, "peak_number");
+        header.extend_from_slice(&n_peaks.to_be_bytes());
+    }
+
+    // Global attributes
+    header.extend_from_slice(&NC_ATTRIBUTE.to_be_bytes());
+    header.extend_from_slice(&3u32.to_be_bytes());
+    write_nc_char_attr(&mut header, "experiment_title", &spec.title);
+    write_nc_char_attr(&mut header, "detector_unit", &spec.detector_unit);
+    write_nc_char_attr(&mut header, "retention_unit", &spec.retention_unit);
+
+    // Variable headers with placeholder offsets
+    header.extend_from_slice(&NC_VARIABLE.to_be_bytes());
+    header.extend_from_slice(&(payloads.len() as u32).to_be_bytes());
+    let mut begin_patch_positions = Vec::new();
+    for vp in &payloads {
+        write_nc_string(&mut header, vp.name);
+        header.extend_from_slice(&(vp.dim_ids.len() as u32).to_be_bytes());
+        for &d in &vp.dim_ids {
+            header.extend_from_slice(&d.to_be_bytes());
+        }
+        // Empty variable attributes
+        header.extend_from_slice(&0u32.to_be_bytes());
+        header.extend_from_slice(&0u32.to_be_bytes());
+        header.extend_from_slice(&vp.nc_type.to_be_bytes());
+        let padded_vsize = pad4(vp.data.len()) as u32;
+        header.extend_from_slice(&padded_vsize.to_be_bytes());
+        begin_patch_positions.push(header.len());
+        if version_64bit {
+            header.extend_from_slice(&0u64.to_be_bytes());
+        } else {
+            header.extend_from_slice(&0u32.to_be_bytes());
+        }
+    }
+
+    // Append data payloads and patch exact offsets
+    for (vp, patch_pos) in payloads.iter().zip(begin_patch_positions) {
+        let begin = header.len() as u64;
+        if version_64bit {
+            header[patch_pos..patch_pos + 8].copy_from_slice(&begin.to_be_bytes());
+        } else {
+            header[patch_pos..patch_pos + 4].copy_from_slice(&(begin as u32).to_be_bytes());
+        }
+        header.extend_from_slice(&vp.data);
+        while !header.len().is_multiple_of(4) {
+            header.push(0);
+        }
+    }
+
+    Ok(header)
+}
+
+fn read_var_f64_vec(
+    bytes: &[u8],
+    var: &NcVar,
+    dims: &[(String, u32)],
+    max_elements: usize,
+) -> Result<Vec<f64>, ChromIoError> {
+    let mut count: usize = 1;
+    for &did in &var.dim_ids {
+        let dlen = dims[did].1 as usize;
+        count = count
+            .checked_mul(dlen)
+            .ok_or_else(|| ChromIoError::InvalidNetCdf("dimension product overflow".into()))?;
+    }
+    if count > max_elements {
+        return Err(ChromIoError::DecompressionBomb(format!(
+            "NetCDF variable '{}' element count {count} exceeds limit {max_elements}",
+            var.name
+        )));
+    }
+    let elem_size = nc_type_size(var.nc_type)?;
+    let byte_len = count
+        .checked_mul(elem_size)
+        .ok_or_else(|| ChromIoError::InvalidNetCdf("variable byte size overflow".into()))?;
+    if byte_len > var.vsize as usize {
+        return Err(ChromIoError::InvalidNetCdf(format!(
+            "variable '{}' computed size {byte_len} exceeds vsize {}",
+            var.name, var.vsize
+        )));
+    }
+    let start = usize::try_from(var.begin)
+        .map_err(|_| ChromIoError::InvalidNetCdf("variable offset exceeds usize".into()))?;
+    let end = start
+        .checked_add(byte_len)
+        .ok_or_else(|| ChromIoError::InvalidNetCdf("variable end overflow".into()))?;
+    let slice = bytes.get(start..end).ok_or_else(|| {
+        ChromIoError::TruncatedInput(format!(
+            "NetCDF variable '{}' payload [{start}..{end}] extends past EOF ({})",
+            var.name,
+            bytes.len()
+        ))
+    })?;
+
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let base = i * elem_size;
+        let val = match var.nc_type {
+            NC_BYTE => slice[base] as i8 as f64,
+            NC_SHORT => i16::from_be_bytes([slice[base], slice[base + 1]]) as f64,
+            NC_INT => i32::from_be_bytes(slice[base..base + 4].try_into().unwrap()) as f64,
+            NC_FLOAT => f32::from_be_bytes(slice[base..base + 4].try_into().unwrap()) as f64,
+            NC_DOUBLE => f64::from_be_bytes(slice[base..base + 8].try_into().unwrap()),
+            other => {
+                return Err(ChromIoError::InvalidNetCdf(format!(
+                    "variable '{}' has non-numeric nc_type {other}",
+                    var.name
+                )));
+            }
+        };
+        if !val.is_finite() {
+            return Err(ChromIoError::NonFiniteData {
+                field: var.name.clone(),
+                index: i,
+            });
+        }
+        out.push(val);
+    }
+    Ok(out)
+}
+
+fn read_attr_list(bytes: &[u8], cur: &mut usize) -> Result<BTreeMap<String, String>, ChromIoError> {
+    let mut attrs = BTreeMap::new();
+    let tag = read_u32_be(bytes, cur)?;
+    if tag == 0 {
+        let _zero = read_u32_be(bytes, cur)?;
+        return Ok(attrs);
+    }
+    if tag != NC_ATTRIBUTE {
+        return Err(ChromIoError::InvalidNetCdf(format!(
+            "unexpected attribute list tag {tag}"
+        )));
+    }
+    let count = read_u32_be(bytes, cur)? as usize;
+    if count > 4096 {
+        return Err(ChromIoError::InvalidNetCdf("excessive attribute count".into()));
+    }
+    for _ in 0..count {
+        let name = read_nc_string(bytes, cur)?;
+        let nc_type = read_u32_be(bytes, cur)?;
+        let nelems = read_u32_be(bytes, cur)? as usize;
+        let elem_size = nc_type_size(nc_type)?;
+        let raw_len = nelems
+            .checked_mul(elem_size)
+            .ok_or_else(|| ChromIoError::InvalidNetCdf("attribute length overflow".into()))?;
+        let padded = pad4(raw_len);
+        let end = cur
+            .checked_add(padded)
+            .ok_or_else(|| ChromIoError::InvalidNetCdf("attribute offset overflow".into()))?;
+        let slice = bytes
+            .get(*cur..end)
+            .ok_or_else(|| ChromIoError::TruncatedInput("truncated NetCDF attribute".into()))?;
+        if nc_type == NC_CHAR {
+            let s = String::from_utf8_lossy(&slice[..raw_len])
+                .trim_end_matches('\0')
+                .to_string();
+            attrs.insert(name, s);
+        }
+        *cur = end;
+    }
+    Ok(attrs)
+}
+
+fn read_nc_string(bytes: &[u8], cur: &mut usize) -> Result<String, ChromIoError> {
+    let len = read_u32_be(bytes, cur)? as usize;
+    if len > 65_536 {
+        return Err(ChromIoError::InvalidNetCdf("NetCDF name too long".into()));
+    }
+    let padded = pad4(len);
+    let end = cur
+        .checked_add(padded)
+        .ok_or_else(|| ChromIoError::InvalidNetCdf("string offset overflow".into()))?;
+    let slice = bytes
+        .get(*cur..end)
+        .ok_or_else(|| ChromIoError::TruncatedInput("truncated NetCDF string".into()))?;
+    *cur = end;
+    Ok(String::from_utf8_lossy(&slice[..len]).to_string())
+}
+
+fn write_nc_string(out: &mut Vec<u8>, s: &str) {
+    let b = s.as_bytes();
+    out.extend_from_slice(&(b.len() as u32).to_be_bytes());
+    out.extend_from_slice(b);
+    while !out.len().is_multiple_of(4) {
+        out.push(0);
+    }
+}
+
+fn write_nc_char_attr(out: &mut Vec<u8>, name: &str, value: &str) {
+    write_nc_string(out, name);
+    out.extend_from_slice(&NC_CHAR.to_be_bytes());
+    let b = value.as_bytes();
+    out.extend_from_slice(&(b.len() as u32).to_be_bytes());
+    out.extend_from_slice(b);
+    while !out.len().is_multiple_of(4) {
+        out.push(0);
+    }
+}
+
+fn nc_type_size(nc_type: u32) -> Result<usize, ChromIoError> {
+    match nc_type {
+        NC_BYTE | NC_CHAR => Ok(1),
+        NC_SHORT => Ok(2),
+        NC_INT | NC_FLOAT => Ok(4),
+        NC_DOUBLE => Ok(8),
+        other => Err(ChromIoError::InvalidNetCdf(format!(
+            "unknown NetCDF type code {other}"
+        ))),
+    }
+}
+
+fn pad4(n: usize) -> usize {
+    (n + 3) & !3
+}
+
+fn read_u32_be(bytes: &[u8], cur: &mut usize) -> Result<u32, ChromIoError> {
+    let end = cur
+        .checked_add(4)
+        .ok_or_else(|| ChromIoError::TruncatedInput("cursor overflow".into()))?;
+    let s = bytes
+        .get(*cur..end)
+        .ok_or_else(|| ChromIoError::TruncatedInput("unexpected EOF reading u32".into()))?;
+    *cur = end;
+    Ok(u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+fn read_u64_be(bytes: &[u8], cur: &mut usize) -> Result<u64, ChromIoError> {
+    let end = cur
+        .checked_add(8)
+        .ok_or_else(|| ChromIoError::TruncatedInput("cursor overflow".into()))?;
+    let s = bytes
+        .get(*cur..end)
+        .ok_or_else(|| ChromIoError::TruncatedInput("unexpected EOF reading u64".into()))?;
+    *cur = end;
+    Ok(u64::from_be_bytes(s.try_into().unwrap()))
+}

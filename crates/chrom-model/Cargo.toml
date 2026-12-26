@@ -1,0 +1,21 @@
+[package]
+name = "chrom-model"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+description = "Core immutable chromatography data model, time-volume physics, and .chrom/.chromz archive codec for ChromSmith"
+
+[dependencies]
+crc32fast.workspace = true
+flate2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

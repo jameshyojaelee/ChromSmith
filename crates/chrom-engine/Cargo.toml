@@ -1,0 +1,24 @@
+[package]
+name = "chrom-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+description = "Thread-safe ChromSmith session engine, min-max mipmap pyramid, 5 dirty wet-lab demo datasets, and OSI v2 handoffs"
+
+[dependencies]
+chrom-dsp = { path = "../chrom-dsp" }
+chrom-io = { path = "../chrom-io" }
+chrom-model = { path = "../chrom-model" }
+chrom-render = { path = "../chrom-render" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true
