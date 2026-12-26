@@ -15,9 +15,8 @@ use chrom_engine::{
     export_sigcurve_kinetics, list_demos, load_demo_runs, osi_app_v2_manifest,
 };
 use chrom_io::{
-    AndiChromCdf, ClosedVendorBridge, IoLimits, LegacyResCompound, MzmlAdapter,
-    NativeWave1MzmlAdapter, PurificationZipArchive, parse_allotrope_asm,
-    parse_tabular_chromatogram,
+    AndiChromCdf, ClosedVendorBridge, IoLimits, LegacyResCompound, OsiIndexedMzmlAdapter,
+    PurificationZipArchive, parse_allotrope_asm, parse_tabular_chromatogram,
 };
 use chrom_model::{ArchiveLimits, ChromArchive, ChromRun};
 use chrom_render::{
@@ -454,15 +453,24 @@ fn run_cli(cli: Cli) -> Result<(), String> {
 }
 
 fn load_run_from_path(path: &PathBuf) -> Result<ChromRun, String> {
-    let bytes = fs::read(path).map_err(|e| format!("failed reading {}: {e}", path.display()))?;
-    ClosedVendorBridge::reject_if_closed_vendor(path, Some(&bytes)).map_err(|e| e.to_string())?;
-
     let limits = IoLimits::default();
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
+
+    // Stream .mzML directly from disk via osi-ms-core::IndexedMzmlReader without loading full file into RAM
+    if ext == "mzml" {
+        ClosedVendorBridge::reject_if_closed_vendor(path, None).map_err(|e| e.to_string())?;
+        return OsiIndexedMzmlAdapter
+            .parse_file(path, &[], &limits)
+            .map_err(|e| e.to_string());
+    }
+
+    let bytes = fs::read(path).map_err(|e| format!("failed reading {}: {e}", path.display()))?;
+    ClosedVendorBridge::reject_if_closed_vendor(path, Some(&bytes)).map_err(|e| e.to_string())?;
+
     match ext.as_str() {
         "chrom" => {
             let s = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
@@ -480,9 +488,6 @@ fn load_run_from_path(path: &PathBuf) -> Result<ChromRun, String> {
         "cdf" => Ok(AndiChromCdf::parse_bytes(&bytes, &limits)
             .map_err(|e| e.to_string())?
             .run),
-        "mzml" => NativeWave1MzmlAdapter
-            .parse_mzml(&bytes, &limits)
-            .map_err(|e| e.to_string()),
         "json" => parse_allotrope_asm(&bytes, &limits).map_err(|e| e.to_string()),
         _ => parse_tabular_chromatogram(
             &bytes,

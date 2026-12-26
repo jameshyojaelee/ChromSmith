@@ -5,12 +5,13 @@ use chrom_dsp::{
     BaselineMethod, IntegrationSummary, MethodConvention, PeakDetectionConfig, PoolYieldResult,
     compute_baseline, compute_pool_yield, detect_and_integrate_peaks,
 };
-use chrom_model::ChromRun;
+use chrom_model::{ChromRun, ColumnMetadata};
 use chrom_render::render_purification_figure_1a;
 use serde::{Deserialize, Serialize};
 
 use crate::demos::{DemoDatasetId, load_demo_runs};
 use crate::error::ChromEngineError;
+use crate::handoff::{PStashConstructImport, import_pstash_construct};
 use crate::pyramid::{MinMaxPyramid, ViewportSample};
 
 /// Serializable snapshot of mutable UI/session state for undo/redo and Wave 2 UI sync.
@@ -206,6 +207,65 @@ impl ChromSession {
         push_undo(&mut guard);
         guard.state.convention = convention;
         Ok(())
+    }
+
+    /// Return cloned copies of all runs currently loaded in the workspace.
+    pub fn all_runs(&self) -> Result<Vec<ChromRun>, ChromEngineError> {
+        let guard = self
+            .inner
+            .read()
+            .map_err(|_| ChromEngineError::LockPoisoned)?;
+        Ok(guard.runs.clone())
+    }
+
+    /// Explicitly update column & flow-cell physical metadata on the active run (or named run).
+    /// Never silently defaults `column_volume_ml` or `flow_cell_pathlength_mm`.
+    pub fn set_column_metadata(
+        &self,
+        run_id: Option<&str>,
+        column: ColumnMetadata,
+    ) -> Result<ColumnMetadata, ChromEngineError> {
+        let mut guard = self
+            .inner
+            .write()
+            .map_err(|_| ChromEngineError::LockPoisoned)?;
+        let target_id = match run_id {
+            Some(id) => id.to_string(),
+            None => guard
+                .state
+                .active_run_id
+                .clone()
+                .ok_or(ChromEngineError::NoActiveRun)?,
+        };
+        let run = guard
+            .runs
+            .iter_mut()
+            .find(|r| r.id == target_id)
+            .ok_or_else(|| ChromEngineError::RunNotFound(target_id.clone()))?;
+        run.column = column.clone();
+        Ok(column)
+    }
+
+    /// Import a `pStash` construct JSON payload onto the active run without touching flow-cell pathlength.
+    pub fn import_pstash_to_active(
+        &self,
+        json_str: &str,
+    ) -> Result<PStashConstructImport, ChromEngineError> {
+        let mut guard = self
+            .inner
+            .write()
+            .map_err(|_| ChromEngineError::LockPoisoned)?;
+        let active_id = guard
+            .state
+            .active_run_id
+            .clone()
+            .ok_or(ChromEngineError::NoActiveRun)?;
+        let run = guard
+            .runs
+            .iter_mut()
+            .find(|r| r.id == active_id)
+            .ok_or_else(|| ChromEngineError::RunNotFound(active_id.clone()))?;
+        import_pstash_construct(json_str, Some(run))
     }
 
     /// Undo the most recent session control change. Returns `true` if a state was restored.

@@ -22,7 +22,8 @@ pub use legacy_res::{
 };
 pub use limits::IoLimits;
 pub use mzml_adapter::{
-    MzmlAdapter, NativeWave1MzmlAdapter, SyntheticMzmlChrom, build_synthetic_mzml,
+    MzmlAdapter, NativeWave1MzmlAdapter, OsiIndexedMzmlAdapter, SyntheticMzmlChrom,
+    build_synthetic_mzml,
 };
 pub use purification_zip::{
     PurificationZipArchive, SyntheticZipCurve, SyntheticZipEncoding, SyntheticZipPurificationSpec,

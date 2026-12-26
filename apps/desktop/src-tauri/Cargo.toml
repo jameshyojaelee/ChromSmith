@@ -1,0 +1,39 @@
+# Standalone Tauri v2 desktop host workspace wired to all ChromSmith core crates.
+# Keeping an isolated [workspace] allows headless Linux core builds without webkit2gtk.
+
+[workspace]
+
+[package]
+name = "chromsmith-desktop"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+license = "MIT"
+publish = false
+description = "ChromSmith Tauri v2 Desktop Host (120 Hz Canvas2D Studio, streaming mzML, OSI Handoffs, StrictOffline AI Copilot)"
+authors = ["Bio for Humanity / ChromSmith Contributors"]
+
+[lib]
+name = "chromsmith_desktop_lib"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+chrom-dsp = { path = "../../../crates/chrom-dsp" }
+chrom-engine = { path = "../../../crates/chrom-engine" }
+chrom-io = { path = "../../../crates/chrom-io" }
+chrom-model = { path = "../../../crates/chrom-model" }
+chrom-render = { path = "../../../crates/chrom-render" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tauri = { version = "2", features = [] }
+thiserror = "2.0"
+uuid = { version = "1.16", features = ["v4", "v7", "serde"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

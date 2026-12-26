@@ -1,0 +1,27 @@
+{
+  "name": "@chromsmith/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "ChromSmith Desktop — 120 Hz Tauri v2 Liquid Purification, Chiral HPLC, Biologics SEC & 3D PDA Studio",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@chromsmith/ui": "workspace:*",
+    "@tauri-apps/api": "^2.5.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@vitejs/plugin-react": "^4.4.1",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}

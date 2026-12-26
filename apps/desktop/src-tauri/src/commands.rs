@@ -1,0 +1,601 @@
+use std::fs;
+use std::path::PathBuf;
+
+use chrom_dsp::{
+    A260A280Result, CalibrationLevel, CalibrationResult, CalibrationWeighting, ChiralEeResult,
+    IntegrationSummary, MethodConvention, PdaHomogeneityResult, PoolYieldResult, SecMwEstimate,
+    SecOverlayConfig, SecStressOverlayResult, ShiftedFraction, analyze_chiral_ee,
+    analyze_pda_homogeneity, analyze_sec_stress_overlay, apply_injection_zero_and_delay,
+    compute_a260_a280_ratio, compute_pool_yield, estimate_apparent_sec_mw, fit_calibration_curve,
+};
+use chrom_engine::{
+    ChromSession, DemoDatasetId, DemoDescriptor, PStashConstructImport, SessionSnapshot,
+    ViewportSample, demo_his_sec_protein_purification, demo_igg_sec_6run_stress,
+    export_figsmith_panel, export_pixelogy_gel_manifest, export_sigcurve_kinetics, list_demos,
+    osi_app_v2_manifest,
+};
+use chrom_io::{
+    AndiChromCdf, ClosedVendorBridge, IoLimits, LegacyResCompound, OsiIndexedMzmlAdapter,
+    PurificationZipArchive, parse_allotrope_asm, parse_tabular_chromatogram,
+};
+use chrom_model::{ArchiveLimits, ChromArchive, ChromRun, ColumnMetadata, Modality, POSTURE_NOTICE};
+use chrom_render::{
+    render_chiral_butterfly, render_purification_figure_1a, render_sec_stress_overlay,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tauri::State;
+
+/// Shared Tauri desktop state wrapping thread-safe `ChromSession`.
+#[derive(Debug, Default)]
+pub struct DesktopState {
+    pub session: ChromSession,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunSummaryDto {
+    pub id: String,
+    pub title: String,
+    pub modality: Modality,
+    pub channel_count: usize,
+    pub fraction_count: usize,
+    pub is_blank: bool,
+    pub is_racemate: bool,
+    pub timepoint_label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopSnapshotDto {
+    pub snapshot: SessionSnapshot,
+    pub runs: Vec<RunSummaryDto>,
+    pub active_run: Option<ChromRun>,
+    pub posture_notice: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PoolYieldReportDto {
+    pub pool_yield: PoolYieldResult,
+    pub a260_a280: Option<A260A280Result>,
+    pub sec_mw: Option<SecMwEstimate>,
+    pub shifted_fractions: Vec<ShiftedFraction>,
+    pub posture_notice: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChiralAnalyzeRequest {
+    pub sample_run_id: Option<String>,
+    pub racemate_run_id: Option<String>,
+    pub convention: Option<MethodConvention>,
+    pub auto_tangent_skim: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdaHomogeneityRequest {
+    pub run_id: Option<String>,
+    pub window_start_min: f64,
+    pub window_end_min: f64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WlsCalibrationRequest {
+    pub levels: Vec<CalibrationLevel>,
+    pub weighting: CalibrationWeighting,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderSvgRequest {
+    pub kind: Option<String>,
+    pub auto_tangent_skim: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportHandoffRequest {
+    pub target: String,
+    pub load_volume_ul: Option<f64>,
+    pub figure_kind: Option<String>,
+}
+
+fn build_snapshot(session: &ChromSession) -> Result<DesktopSnapshotDto, String> {
+    let snapshot = session.snapshot().map_err(|e| e.to_string())?;
+    let all_runs = session.all_runs().map_err(|e| e.to_string())?;
+    let runs: Vec<RunSummaryDto> = all_runs
+        .iter()
+        .map(|r| RunSummaryDto {
+            id: r.id.clone(),
+            title: r.title.clone(),
+            modality: r.modality,
+            channel_count: r.channels.len(),
+            fraction_count: r.fractions.len(),
+            is_blank: r.sample.is_blank,
+            is_racemate: r.sample.is_racemate,
+            timepoint_label: r.sample.timepoint_label.clone(),
+        })
+        .collect();
+    let active_run = session.active_run().ok();
+    Ok(DesktopSnapshotDto {
+        snapshot,
+        runs,
+        active_run,
+        posture_notice: POSTURE_NOTICE.to_string(),
+    })
+}
+
+#[tauri::command]
+pub fn chrom_list_demos() -> Vec<DemoDescriptor> {
+    list_demos()
+}
+
+#[tauri::command]
+pub fn chrom_load_demo(
+    state: State<'_, DesktopState>,
+    demo_slug: String,
+) -> Result<DesktopSnapshotDto, String> {
+    let id = DemoDatasetId::parse(&demo_slug).map_err(|e| e.to_string())?;
+    let loaded_ids = state.session.load_demo(id).map_err(|e| e.to_string())?;
+
+    // Set sensible initial defaults for purification & chiral demos
+    if id == DemoDatasetId::HisSecProteinPurification {
+        let bundle = demo_his_sec_protein_purification();
+        let _ = state.session.set_pool_fractions(bundle.recommended_pool_fractions);
+    } else if id == DemoDatasetId::ChiralRiderButterfly && loaded_ids.len() >= 2 {
+        let _ = state.session.set_active_run(&loaded_ids[1]);
+    }
+    build_snapshot(&state.session)
+}
+
+#[tauri::command]
+pub fn chrom_open_file(
+    state: State<'_, DesktopState>,
+    path: String,
+    eic_targets: Option<Vec<(f64, f64)>>,
+) -> Result<DesktopSnapshotDto, String> {
+    let pb = PathBuf::from(&path);
+    let limits = IoLimits::default();
+    let ext = pb
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    // Honest refusal for closed vendor binaries (.raw, .wiff, .wiff2, .d)
+    ClosedVendorBridge::reject_if_closed_vendor(&pb, None).map_err(|e| e.to_string())?;
+
+    let run: ChromRun = if ext == "mzml" {
+        // Lazy streaming directly from disk via osi-ms-core::IndexedMzmlReader
+        let targets = eic_targets.unwrap_or_default();
+        OsiIndexedMzmlAdapter
+            .parse_file(&pb, &targets, &limits)
+            .map_err(|e| e.to_string())?
+    } else {
+        let bytes = fs::read(&pb).map_err(|e| format!("failed reading {}: {e}", pb.display()))?;
+        ClosedVendorBridge::reject_if_closed_vendor(&pb, Some(&bytes))
+            .map_err(|e| e.to_string())?;
+        match ext.as_str() {
+            "chrom" => {
+                let s = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
+                ChromArchive::from_chrom_json(s)
+                    .map_err(|e| e.to_string())?
+                    .run
+            }
+            "chromz" => {
+                ChromArchive::from_chromz_bytes(&bytes, &ArchiveLimits::default())
+                    .map_err(|e| e.to_string())?
+                    .run
+            }
+            "zip" => PurificationZipArchive::parse_bytes(&bytes, &limits)
+                .map_err(|e| e.to_string())?,
+            "res" => {
+                LegacyResCompound::parse_bytes(&bytes, &limits).map_err(|e| e.to_string())?
+            }
+            "cdf" => AndiChromCdf::parse_bytes(&bytes, &limits)
+                .map_err(|e| e.to_string())?
+                .run,
+            "json" => parse_allotrope_asm(&bytes, &limits).map_err(|e| e.to_string())?,
+            _ => parse_tabular_chromatogram(
+                &bytes,
+                pb.file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Chromatogram"),
+                &limits,
+            )
+            .map_err(|e| e.to_string())?,
+        }
+    };
+
+    let id = state.session.add_run(run).map_err(|e| e.to_string())?;
+    state
+        .session
+        .set_active_run(&id)
+        .map_err(|e| e.to_string())?;
+    build_snapshot(&state.session)
+}
+
+#[tauri::command]
+pub fn chrom_get_snapshot(state: State<'_, DesktopState>) -> Result<DesktopSnapshotDto, String> {
+    build_snapshot(&state.session)
+}
+
+#[tauri::command]
+pub fn chrom_get_run(
+    state: State<'_, DesktopState>,
+    run_id: String,
+) -> Result<ChromRun, String> {
+    state.session.get_run(&run_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn chrom_set_active_run(
+    state: State<'_, DesktopState>,
+    run_id: String,
+) -> Result<DesktopSnapshotDto, String> {
+    state
+        .session
+        .set_active_run(&run_id)
+        .map_err(|e| e.to_string())?;
+    build_snapshot(&state.session)
+}
+
+#[tauri::command]
+pub fn chrom_query_viewport(
+    state: State<'_, DesktopState>,
+    run_id: String,
+    channel_id: String,
+    x_start: f64,
+    x_end: f64,
+    target_pixels: usize,
+) -> Result<Vec<ViewportSample>, String> {
+    state
+        .session
+        .query_channel_viewport(&run_id, &channel_id, x_start, x_end, target_pixels)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn chrom_set_delay_volume(
+    state: State<'_, DesktopState>,
+    delay_ml: f64,
+) -> Result<DesktopSnapshotDto, String> {
+    state
+        .session
+        .set_delay_volume(delay_ml)
+        .map_err(|e| e.to_string())?;
+    build_snapshot(&state.session)
+}
+
+#[tauri::command]
+pub fn chrom_set_pool_fractions(
+    state: State<'_, DesktopState>,
+    fraction_ids: Vec<String>,
+) -> Result<DesktopSnapshotDto, String> {
+    state
+        .session
+        .set_pool_fractions(fraction_ids)
+        .map_err(|e| e.to_string())?;
+    build_snapshot(&state.session)
+}
+
+#[tauri::command]
+pub fn chrom_set_convention(
+    state: State<'_, DesktopState>,
+    convention: MethodConvention,
+) -> Result<DesktopSnapshotDto, String> {
+    state
+        .session
+        .set_convention(convention)
+        .map_err(|e| e.to_string())?;
+    build_snapshot(&state.session)
+}
+
+#[tauri::command]
+pub fn chrom_set_column_metadata(
+    state: State<'_, DesktopState>,
+    run_id: Option<String>,
+    column: ColumnMetadata,
+) -> Result<DesktopSnapshotDto, String> {
+    state
+        .session
+        .set_column_metadata(run_id.as_deref(), column)
+        .map_err(|e| e.to_string())?;
+    build_snapshot(&state.session)
+}
+
+#[tauri::command]
+pub fn chrom_analyze_peaks(state: State<'_, DesktopState>) -> Result<IntegrationSummary, String> {
+    state
+        .session
+        .analyze_active_peaks()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn chrom_compute_pool_yield(
+    state: State<'_, DesktopState>,
+    override_fraction_ids: Option<Vec<String>>,
+    override_delay_ml: Option<f64>,
+) -> Result<PoolYieldReportDto, String> {
+    let run = state.session.active_run().map_err(|e| e.to_string())?;
+    let snap = state.session.snapshot().map_err(|e| e.to_string())?;
+    let frac_ids = override_fraction_ids.unwrap_or(snap.selected_pool_fractions);
+    let delay_ml = override_delay_ml.unwrap_or(snap.delay_volume_ml);
+
+    let axis_view = apply_injection_zero_and_delay(&run, delay_ml).map_err(|e| e.to_string())?;
+    let pool_yield =
+        compute_pool_yield(&run, &frac_ids, delay_ml, None).map_err(|e| e.to_string())?;
+
+    let a260_a280 = compute_a260_a280_ratio(
+        &run,
+        pool_yield.uv_window_start_ml,
+        pool_yield.uv_window_end_ml,
+    )
+    .ok();
+
+    let mid_vol = 0.5 * (pool_yield.uv_window_start_ml + pool_yield.uv_window_end_ml);
+    let sec_mw = if let (Some(v0), Some(vt)) = (
+        run.column.void_volume_ml,
+        run.column.total_included_volume_ml,
+    ) {
+        let stds = demo_his_sec_protein_purification().sec_standards;
+        estimate_apparent_sec_mw(mid_vol, v0, vt, &stds).ok()
+    } else {
+        None
+    };
+
+    Ok(PoolYieldReportDto {
+        pool_yield,
+        a260_a280,
+        sec_mw,
+        shifted_fractions: axis_view.fractions,
+        posture_notice: POSTURE_NOTICE.to_string(),
+    })
+}
+
+#[tauri::command]
+pub fn chrom_analyze_chiral_ee(
+    state: State<'_, DesktopState>,
+    request: Option<ChiralAnalyzeRequest>,
+) -> Result<ChiralEeResult, String> {
+    let req = request.unwrap_or(ChiralAnalyzeRequest {
+        sample_run_id: None,
+        racemate_run_id: None,
+        convention: None,
+        auto_tangent_skim: Some(true),
+    });
+    let snap = state.session.snapshot().map_err(|e| e.to_string())?;
+    let all_runs = state.session.all_runs().map_err(|e| e.to_string())?;
+
+    let sample = match req.sample_run_id.as_deref() {
+        Some(id) => state.session.get_run(id).map_err(|e| e.to_string())?,
+        None => all_runs
+            .iter()
+            .find(|r| r.modality == Modality::ChiralHplc && !r.sample.is_racemate)
+            .cloned()
+            .or_else(|| state.session.active_run().ok())
+            .ok_or_else(|| "no chiral sample run loaded".to_string())?,
+    };
+
+    let racemate = match req.racemate_run_id.as_deref() {
+        Some(id) => state.session.get_run(id).ok(),
+        None => all_runs
+            .iter()
+            .find(|r| r.sample.is_racemate)
+            .cloned(),
+    };
+
+    let conv = req.convention.unwrap_or(snap.convention);
+    let skim = req.auto_tangent_skim.unwrap_or(true);
+    analyze_chiral_ee(&sample, racemate.as_ref(), conv, skim).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn chrom_analyze_sec_overlay(
+    state: State<'_, DesktopState>,
+    config: Option<SecOverlayConfig>,
+) -> Result<SecStressOverlayResult, String> {
+    let all_runs = state.session.all_runs().map_err(|e| e.to_string())?;
+    let blank = all_runs
+        .iter()
+        .find(|r| r.modality == Modality::BiologicsSec && r.sample.is_blank);
+    let sample_runs: Vec<ChromRun> = all_runs
+        .iter()
+        .filter(|r| r.modality == Modality::BiologicsSec && !r.sample.is_blank)
+        .cloned()
+        .collect();
+    if sample_runs.is_empty() {
+        return Err("no biologics SEC runs loaded; load the 6-Run IgG SEC Stress demo first".into());
+    }
+    let cfg = config.unwrap_or_else(|| demo_igg_sec_6run_stress().config);
+    analyze_sec_stress_overlay(&sample_runs, blank, &cfg).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn chrom_analyze_pda_homogeneity(
+    state: State<'_, DesktopState>,
+    request: PdaHomogeneityRequest,
+) -> Result<PdaHomogeneityResult, String> {
+    let run = match request.run_id.as_deref() {
+        Some(id) => state.session.get_run(id).map_err(|e| e.to_string())?,
+        None => state.session.active_run().map_err(|e| e.to_string())?,
+    };
+    let pda = run
+        .channels
+        .iter()
+        .find_map(|c| c.pda.as_ref())
+        .ok_or_else(|| "active run does not contain a 3D PDA matrix".to_string())?;
+    analyze_pda_homogeneity(pda, request.window_start_min, request.window_end_min)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn chrom_fit_wls_calibration(
+    request: WlsCalibrationRequest,
+) -> Result<CalibrationResult, String> {
+    fit_calibration_curve(&request.levels, request.weighting).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn chrom_render_svg(
+    state: State<'_, DesktopState>,
+    request: Option<RenderSvgRequest>,
+) -> Result<String, String> {
+    let kind = request
+        .as_ref()
+        .and_then(|r| r.kind.as_deref())
+        .unwrap_or("purification");
+    match kind {
+        "chiral" => {
+            let all_runs = state.session.all_runs().map_err(|e| e.to_string())?;
+            let snap = state.session.snapshot().map_err(|e| e.to_string())?;
+            let sample = all_runs
+                .iter()
+                .find(|r| r.modality == Modality::ChiralHplc && !r.sample.is_racemate)
+                .cloned()
+                .ok_or_else(|| "no chiral sample run loaded".to_string())?;
+            let racemate = all_runs.iter().find(|r| r.sample.is_racemate);
+            let skim = request
+                .as_ref()
+                .and_then(|r| r.auto_tangent_skim)
+                .unwrap_or(true);
+            let res = analyze_chiral_ee(&sample, racemate, snap.convention, skim)
+                .map_err(|e| e.to_string())?;
+            render_chiral_butterfly(racemate, &sample, &res).map_err(|e| e.to_string())
+        }
+        "sec" => {
+            let all_runs = state.session.all_runs().map_err(|e| e.to_string())?;
+            let blank = all_runs
+                .iter()
+                .find(|r| r.modality == Modality::BiologicsSec && r.sample.is_blank);
+            let samples: Vec<ChromRun> = all_runs
+                .iter()
+                .filter(|r| r.modality == Modality::BiologicsSec && !r.sample.is_blank)
+                .cloned()
+                .collect();
+            let cfg = demo_igg_sec_6run_stress().config;
+            let res = analyze_sec_stress_overlay(&samples, blank, &cfg)
+                .map_err(|e| e.to_string())?;
+            render_sec_stress_overlay(&samples, &res, false).map_err(|e| e.to_string())
+        }
+        _ => {
+            let run = state.session.active_run().map_err(|e| e.to_string())?;
+            let snap = state.session.snapshot().map_err(|e| e.to_string())?;
+            let pool = if !snap.selected_pool_fractions.is_empty() {
+                compute_pool_yield(
+                    &run,
+                    &snap.selected_pool_fractions,
+                    snap.delay_volume_ml,
+                    None,
+                )
+                .ok()
+            } else {
+                None
+            };
+            let a260 = pool
+                .as_ref()
+                .and_then(|p| compute_a260_a280_ratio(&run, p.uv_window_start_ml, p.uv_window_end_ml).ok());
+            render_purification_figure_1a(
+                &run,
+                pool.as_ref(),
+                a260.as_ref(),
+                None,
+                snap.delay_volume_ml,
+            )
+            .map_err(|e| e.to_string())
+        }
+    }
+}
+
+#[tauri::command]
+pub fn chrom_export_handoff(
+    state: State<'_, DesktopState>,
+    request: ExportHandoffRequest,
+) -> Result<Value, String> {
+    match request.target.to_ascii_lowercase().as_str() {
+        "pixelogy" => {
+            let run = state.session.active_run().map_err(|e| e.to_string())?;
+            let snap = state.session.snapshot().map_err(|e| e.to_string())?;
+            let pool = compute_pool_yield(
+                &run,
+                &snap.selected_pool_fractions,
+                snap.delay_volume_ml,
+                None,
+            )
+            .map_err(|e| e.to_string())?;
+            let bundle = export_pixelogy_gel_manifest(
+                &run,
+                &pool,
+                run.column.molecular_weight_da.map(|mw| mw / 1000.0),
+                request.load_volume_ul.unwrap_or(10.0),
+            )
+            .map_err(|e| e.to_string())?;
+            serde_json::to_value(bundle).map_err(|e| e.to_string())
+        }
+        "sigcurve" => {
+            let all_runs = state.session.all_runs().map_err(|e| e.to_string())?;
+            let blank = all_runs
+                .iter()
+                .find(|r| r.modality == Modality::BiologicsSec && r.sample.is_blank);
+            let samples: Vec<ChromRun> = all_runs
+                .iter()
+                .filter(|r| r.modality == Modality::BiologicsSec && !r.sample.is_blank)
+                .cloned()
+                .collect();
+            let cfg = demo_igg_sec_6run_stress().config;
+            let overlay = analyze_sec_stress_overlay(&samples, blank, &cfg)
+                .map_err(|e| e.to_string())?;
+            let bundle =
+                export_sigcurve_kinetics(&overlay, &samples).map_err(|e| e.to_string())?;
+            serde_json::to_value(bundle).map_err(|e| e.to_string())
+        }
+        "figsmith" => {
+            let fig_kind = request.figure_kind.as_deref().unwrap_or("purification");
+            let svg = chrom_render_svg(
+                state.clone(),
+                Some(RenderSvgRequest {
+                    kind: Some(fig_kind.to_string()),
+                    auto_tangent_skim: Some(true),
+                }),
+            )?;
+            let run = state.session.active_run().map_err(|e| e.to_string())?;
+            let bundle = export_figsmith_panel(
+                &svg,
+                format!("ChromSmith Publication Panel ({fig_kind})"),
+                format!("chromsmith_{fig_kind}.svg"),
+                run.raw_sha256.clone(),
+                vec![run.raw_sha256],
+            )
+            .map_err(|e| e.to_string())?;
+            serde_json::to_value(bundle).map_err(|e| e.to_string())
+        }
+        other => Err(format!(
+            "unsupported handoff target '{other}' (expected pixelogy, sigcurve, or figsmith)"
+        )),
+    }
+}
+
+#[tauri::command]
+pub fn chrom_import_pstash(
+    state: State<'_, DesktopState>,
+    payload_json: String,
+) -> Result<Value, String> {
+    let imported: PStashConstructImport = state
+        .session
+        .import_pstash_to_active(&payload_json)
+        .map_err(|e| e.to_string())?;
+    let snap = build_snapshot(&state.session)?;
+    Ok(json!({
+        "imported": imported,
+        "snapshot": snap,
+    }))
+}
+
+#[tauri::command]
+pub fn chrom_get_osi_manifest() -> Value {
+    osi_app_v2_manifest()
+}
