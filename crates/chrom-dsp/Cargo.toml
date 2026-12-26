@@ -1,0 +1,18 @@
+[package]
+name = "chrom-dsp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+description = "Chromatographic DSP: purification physics, arPLS/AsLS baselines, exponential tangent skim, overflow-proof erfcx EMG fitting, pharmacopeia metrics, chiral %ee, biologics SEC, PDA homogeneity, and WLS calibration"
+
+[dependencies]
+chrom-model = { path = "../chrom-model" }
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
