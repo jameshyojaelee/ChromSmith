@@ -330,10 +330,12 @@ pub fn chrom_compute_pool_yield(
     let pool_yield =
         compute_pool_yield(&run, &frac_ids, delay_ml, None).map_err(|e| e.to_string())?;
 
+    // `pool_yield.uv_window_*` is already delay-shifted onto UV detector coordinates, so pass `0.0`.
     let a260_a280 = compute_a260_a280_ratio(
         &run,
         pool_yield.uv_window_start_ml,
         pool_yield.uv_window_end_ml,
+        0.0,
     )
     .ok();
 
@@ -496,9 +498,10 @@ pub fn chrom_render_svg(
             } else {
                 None
             };
-            let a260 = pool
-                .as_ref()
-                .and_then(|p| compute_a260_a280_ratio(&run, p.uv_window_start_ml, p.uv_window_end_ml).ok());
+            let a260 = pool.as_ref().and_then(|p| {
+                // `p.uv_window_*` is already delay-shifted onto UV coordinates.
+                compute_a260_a280_ratio(&run, p.uv_window_start_ml, p.uv_window_end_ml, 0.0).ok()
+            });
             render_purification_figure_1a(
                 &run,
                 pool.as_ref(),
