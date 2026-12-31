@@ -112,6 +112,52 @@ fn axis_units_compatible(a: AxisUnit, b: AxisUnit) -> bool {
         )
 }
 
+fn select_enantiomer_pair(
+    peaks: &[IntegratedPeak],
+    racemate_rts: Option<(f64, f64)>,
+) -> (&IntegratedPeak, &IntegratedPeak, bool) {
+    if let Some((rt_r1, rt_r2)) = racemate_rts {
+        let tol1 = (0.25_f64).max(0.05 * rt_r1.abs());
+        let tol2 = (0.25_f64).max(0.05 * rt_r2.abs());
+        let match1 = peaks
+            .iter()
+            .enumerate()
+            .filter(|(_, pk)| (pk.retention_x - rt_r1).abs() <= tol1)
+            .min_by(|(_, a), (_, b)| {
+                (a.retention_x - rt_r1)
+                    .abs()
+                    .total_cmp(&(b.retention_x - rt_r1).abs())
+            });
+        let match2 = peaks
+            .iter()
+            .enumerate()
+            .filter(|(idx, pk)| {
+                Some(*idx) != match1.map(|(i, _)| i) && (pk.retention_x - rt_r2).abs() <= tol2
+            })
+            .min_by(|(_, a), (_, b)| {
+                (a.retention_x - rt_r2)
+                    .abs()
+                    .total_cmp(&(b.retention_x - rt_r2).abs())
+            });
+
+        if let (Some((_, m1)), Some((_, m2))) = (match1, match2) {
+            return if m1.retention_x <= m2.retention_x {
+                (m1, m2, true)
+            } else {
+                (m2, m1, true)
+            };
+        }
+    }
+
+    let mut ranked: Vec<&IntegratedPeak> = peaks.iter().collect();
+    ranked.sort_by(|a, b| b.area.total_cmp(&a.area));
+    if ranked[0].retention_x <= ranked[1].retention_x {
+        (ranked[0], ranked[1], false)
+    } else {
+        (ranked[1], ranked[0], false)
+    }
+}
+
 /// Analyze chiral enantiomeric excess (`%ee`), enantiomeric ratio (`er`), and resolution (`Rs`)
 /// with automatic Exponential Tangent Skim on tailing riders and racemate certification guardrails.
 ///
@@ -235,60 +281,15 @@ pub fn analyze_chiral_ee(
     // Select the enantiomer peak pair: when a paired racemate is supplied, match sample peaks
     // to the two racemate enantiomer RTs within max(0.25 min, 5% of RT); refuse certification
     // with an explicit warning if sample peaks do not match racemate RTs.
-    let (p1, p2) = if let Some((rt_r1, rt_r2)) = racemate_rts {
-        let tol1 = (0.25_f64).max(0.05 * rt_r1.abs());
-        let tol2 = (0.25_f64).max(0.05 * rt_r2.abs());
-        let match1 = summary
-            .peaks
-            .iter()
-            .enumerate()
-            .filter(|(_, pk)| (pk.retention_x - rt_r1).abs() <= tol1)
-            .min_by(|(_, a), (_, b)| {
-                (a.retention_x - rt_r1)
-                    .abs()
-                    .total_cmp(&(b.retention_x - rt_r1).abs())
-            });
-        let match2 = summary
-            .peaks
-            .iter()
-            .enumerate()
-            .filter(|(idx, pk)| {
-                Some(*idx) != match1.map(|(i, _)| i) && (pk.retention_x - rt_r2).abs() <= tol2
-            })
-            .min_by(|(_, a), (_, b)| {
-                (a.retention_x - rt_r2)
-                    .abs()
-                    .total_cmp(&(b.retention_x - rt_r2).abs())
-            });
-
-        if let (Some((_, m1)), Some((_, m2))) = (match1, match2) {
-            if m1.retention_x <= m2.retention_x {
-                (m1, m2)
-            } else {
-                (m2, m1)
-            }
-        } else {
-            racemate_ok = false;
-            warnings.push(format!(
-                "Racemate RT mismatch: sample peaks do not match paired racemate enantiomer RTs ({rt_r1:.2} min, {rt_r2:.2} min within +/-max(0.25 min, 5%)); certification denied."
-            ));
-            let mut ranked: Vec<&IntegratedPeak> = summary.peaks.iter().collect();
-            ranked.sort_by(|a, b| b.area.total_cmp(&a.area));
-            if ranked[0].retention_x <= ranked[1].retention_x {
-                (ranked[0], ranked[1])
-            } else {
-                (ranked[1], ranked[0])
-            }
-        }
-    } else {
-        let mut ranked: Vec<&IntegratedPeak> = summary.peaks.iter().collect();
-        ranked.sort_by(|a, b| b.area.total_cmp(&a.area));
-        if ranked[0].retention_x <= ranked[1].retention_x {
-            (ranked[0], ranked[1])
-        } else {
-            (ranked[1], ranked[0])
-        }
-    };
+    let (p1, p2, matched_racemate) = select_enantiomer_pair(&summary.peaks, racemate_rts);
+    if let Some((rt_r1, rt_r2)) = racemate_rts
+        && !matched_racemate
+    {
+        racemate_ok = false;
+        warnings.push(format!(
+            "Racemate RT mismatch: sample peaks do not match paired racemate enantiomer RTs ({rt_r1:.2} min, {rt_r2:.2} min within +/-max(0.25 min, 5%)); certification denied."
+        ));
+    }
 
     let (major, minor) = if p1.area >= p2.area { (p1, p2) } else { (p2, p1) };
     let total = major.area + minor.area;
@@ -300,18 +301,18 @@ pub fn analyze_chiral_ee(
     let er_major_percent = 100.0 * major.area / total;
     let er_minor_percent = 100.0 * minor.area / total;
 
-    // Also compute perpendicular-drop %ee for honest diagnostic comparison
+    // Also compute perpendicular-drop %ee for honest diagnostic comparison, matching the same
+    // racemate enantiomer RTs so solvent-front or impurity peaks never corrupt the comparison.
     let perp_cfg = PeakDetectionConfig {
         auto_tangent_skim: false,
         ..det_cfg
     };
     let perp_summary = detect_and_integrate_peaks(&sx, &sy_net, &perp_cfg)?;
     let perp_drop_ee_percent = if perp_summary.peaks.len() >= 2 {
-        let mut pr: Vec<&IntegratedPeak> = perp_summary.peaks.iter().collect();
-        pr.sort_by(|a, b| b.area.total_cmp(&a.area));
-        let pt = pr[0].area + pr[1].area;
+        let (pp1, pp2, _) = select_enantiomer_pair(&perp_summary.peaks, racemate_rts);
+        let pt = pp1.area + pp2.area;
         if pt > 1e-15 {
-            100.0 * (pr[0].area - pr[1].area).abs() / pt
+            100.0 * (pp1.area - pp2.area).abs() / pt
         } else {
             ee_percent
         }

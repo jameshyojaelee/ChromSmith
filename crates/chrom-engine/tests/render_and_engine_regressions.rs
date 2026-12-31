@@ -53,7 +53,10 @@ fn svg_outputs_have_zero_double_hash_hex_colors() {
 
 #[test]
 fn svg_firewall_blocks_bypass_payloads_and_allows_benign_text() {
+    use std::time::Instant;
+
     let malicious = [
+        // Classic event / element / style / DTD bypasses
         r#"<svg/onload=alert(1)></svg>"#,
         "<svg><rect\ronclick=\"alert(1)\"/></svg>",
         r#"<svg><style>body{background:url(http://evil.test/x)}</style></svg>"#,
@@ -65,19 +68,53 @@ fn svg_firewall_blocks_bypass_payloads_and_allows_benign_text() {
         r#"<svg><rect style="fill:url(http://evil.test/p)"/></svg>"#,
         r#"<svg><rect style="width:expression(alert(1))"/></svg>"#,
         r#"<!DOCTYPE svg><svg></svg>"#,
+        // Adversarial Finding 1: ALL 7 XSS/exfil bypasses + infinite-loop DoS
+        // 1. Stray `=` infinite-loop DoS
+        r#"<svg =a></svg>"#,
+        r#"<svg a="1" =b></svg>"#,
+        // 2. Quote-desync XSS (`<` inside tag body / unquoted value with quote)
+        r#"<svg a=x" ><script>alert(1)</script><g b="></svg>"#,
+        r#"<svg id=unquoted></svg>"#,
+        // 3. Abrupt HTML5 comments (`<!--><script>`, `<!---><script>`)
+        r#"<svg><!--><script>alert(1)</script>--></svg>"#,
+        r#"<svg><!---><script>alert(1)</script>--></svg>"#,
+        r#"<svg><!-- normal comment --></svg>"#,
+        // 4. Processing instruction breakout after byte 0 or with `>` inside
+        r#"<svg><?xml ><script>alert(1)</script>?></svg>"#,
+        r#"<?xml version="1.0" ><script>alert(1)</script>?><svg></svg>"#,
+        // 5. CSS/style obfuscation (`\`, `/*`, `behavior`, `binding`, any `style`)
+        r#"<svg><rect style="fill:red"/></svg>"#,
+        r#"<svg><rect style="fill:\75rl(https://evil.test/x)"/></svg>"#,
+        // 6. External `url(...)` exfiltration on `fill`/`stroke`/`clip-path`/`mask`/`filter`
+        r#"<svg><rect fill="url('https://evil.test/exfil.svg#g')"/></svg>"#,
+        r#"<svg><rect clip-path="url(https://evil.test/exfil.svg#c)"/></svg>"#,
+        r#"<svg><rect stroke="url(&#x27;https://evil.test/x.svg#s&#x27;)"/></svg>"#,
+        r#"<svg><rect filter="url(//evil.test/f.svg#x)"/></svg>"#,
+        // 7. Unknown HTML5 named entities (`&colon;`, `&NewLine;`) & forbidden `href`
+        r#"<svg><text fill="javascript&colon;alert(1)">x</text></svg>"#,
+        r#"<svg><text id="a&NewLine;b">x</text></svg>"#,
+        r##"<svg><g xlink:href="#local"></g></svg>"##,
+        r#"<svg xmlns="http://evil.test/ns"></svg>"#,
     ];
     for payload in malicious {
+        let t0 = Instant::now();
+        let res = assert_svg_firewall_clean(payload);
+        let elapsed_ms = t0.elapsed().as_millis();
         assert!(
-            assert_svg_firewall_clean(payload).is_err(),
+            res.is_err(),
             "firewall FAILED to block malicious payload: {payload}"
+        );
+        assert!(
+            elapsed_ms < 50,
+            "firewall took {elapsed_ms} ms (>= 50 ms DoS threshold) on payload: {payload}"
         );
     }
 
-    // Benign text containing `onset=5.2` must NOT false-positive!
-    let benign = r#"<svg xmlns="http://www.w3.org/2000/svg"><text x="10" y="20">Peak onset=5.2 min</text></svg>"#;
+    // Benign text containing `onset=5.2`, valid byte-0 XML decl, and local `url(#clip_1)` MUST pass!
+    let benign = r#"<?xml version="1.0" encoding="UTF-8"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><defs><clipPath id="clip_1"><rect x="0" y="0" width="100" height="50"/></clipPath></defs><g clip-path="url(#clip_1)"><text x="10" y="20">Peak onset=5.2 min</text></g></svg>"#;
     assert!(
         assert_svg_firewall_clean(benign).is_ok(),
-        "firewall false-positived on benign <text>"
+        "firewall false-positived on benign SVG with local clip-path and onset=5.2 text"
     );
 }
 
@@ -131,6 +168,33 @@ fn pyramid_out_of_range_and_handoff_honesty() {
     assert!(
         (max_u - min_u).abs() > 1e-3,
         "per-fraction gel concentrations should vary across peak fractions: {frac_ugs:?}"
+    );
+
+    // Interactive delay_ml override (different from run.delay_config.uv_to_fraction_ml) must be
+    // honored when computing per-fraction ug/lane in export_pixelogy_gel_manifest!
+    let interactive_delay = purif.run.delay_config.uv_to_fraction_ml + 1.0;
+    let pool_shifted = compute_pool_yield(
+        &purif.run,
+        &purif.recommended_pool_fractions,
+        interactive_delay,
+        None,
+    )
+    .unwrap();
+    let gel_shifted =
+        export_pixelogy_gel_manifest(&purif.run, &pool_shifted, Some(45.0), 10.0).unwrap();
+    let frac_ugs_shifted: Vec<f64> = gel_shifted
+        .payload
+        .lanes
+        .iter()
+        .filter(|l| l.role == "pooled_fraction")
+        .filter_map(|l| l.estimated_ug_per_lane)
+        .collect();
+    assert!(
+        frac_ugs
+            .iter()
+            .zip(frac_ugs_shifted.iter())
+            .any(|(a, b)| (a - b).abs() > 0.1),
+        "export_pixelogy_gel_manifest ignored interactive delay_ml: orig={frac_ugs:?}, shifted={frac_ugs_shifted:?}"
     );
 
     // SigCurve export must NOT fabricate distinct bio-rep-1..N when biological_replicate_id is None

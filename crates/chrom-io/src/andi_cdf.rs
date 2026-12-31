@@ -149,8 +149,7 @@ impl AndiChromCdf {
 
         // Variable list
         let mut vars: BTreeMap<String, NcVar> = BTreeMap::new();
-        let mut recsize: u64 = 0;
-        let mut record_var_count: usize = 0;
+        let mut record_slabs: Vec<(u64, u64)> = Vec::new();
         let var_tag = read_u32_be(bytes, &mut cur)?;
         if var_tag == NC_VARIABLE {
             let n_vars = read_u32_be(bytes, &mut cur)? as usize;
@@ -190,11 +189,8 @@ impl AndiChromCdf {
                     .map(|&d| dims[d].1 == 0)
                     .unwrap_or(false);
                 if is_record {
-                    record_var_count += 1;
-                    let slab_bytes = record_var_slab_bytes(&dim_ids[1..], nc_type, vsize, &dims)?;
-                    recsize = recsize.checked_add(slab_bytes).ok_or_else(|| {
-                        ChromIoError::InvalidNetCdf("NetCDF record stride overflow".into())
-                    })?;
+                    let slab_pair = record_var_slab_sizes(&dim_ids[1..], nc_type, vsize, &dims)?;
+                    record_slabs.push(slab_pair);
                 }
 
                 vars.insert(
@@ -217,12 +213,21 @@ impl AndiChromCdf {
             )));
         }
 
-        // NetCDF-3 spec special case: if there is a single record variable of byte/char/short
-        // with unpadded slab, recsize is unpadded; for all multi-var record sections, pad to 4.
-        let effective_recsize = if record_var_count > 1 {
-            (recsize + 3) & !3
+        // NetCDF-3 spec special case:
+        // - Exactly 1 record variable -> unpadded exact slab size (no 4-byte inter-record padding).
+        // - >1 record variables -> each slab padded to 4 bytes, summed and 4-byte aligned.
+        let effective_recsize = if record_slabs.len() == 1 {
+            record_slabs[0].0
+        } else if record_slabs.len() > 1 {
+            let mut sum: u64 = 0;
+            for &(_unpadded, padded) in &record_slabs {
+                sum = sum.checked_add(padded).ok_or_else(|| {
+                    ChromIoError::InvalidNetCdf("NetCDF record stride overflow".into())
+                })?;
+            }
+            pad4_u64(sum)?
         } else {
-            recsize
+            0
         };
 
         let ctx = NcReadCtx {
@@ -622,7 +627,7 @@ pub fn write_synthetic_andi_cdf(
         header.extend_from_slice(&0u32.to_be_bytes());
         header.extend_from_slice(&0u32.to_be_bytes());
         header.extend_from_slice(&vp.nc_type.to_be_bytes());
-        let padded_vsize = pad4(vp.data.len()) as u32;
+        let padded_vsize = pad4_checked(vp.data.len())? as u32;
         header.extend_from_slice(&padded_vsize.to_be_bytes());
         begin_patch_positions.push(header.len());
         if version_64bit {
@@ -656,15 +661,13 @@ struct NcReadCtx<'a> {
     recsize: u64,
 }
 
-fn record_var_slab_bytes(
+/// Return `(unpadded_slab_bytes, padded_slab_bytes)` for a NetCDF-3 record variable.
+fn record_var_slab_sizes(
     sub_dim_ids: &[usize],
     nc_type: u32,
     vsize: u32,
     dims: &[(String, u32)],
-) -> Result<u64, ChromIoError> {
-    if vsize != u32::MAX {
-        return Ok(vsize as u64);
-    }
+) -> Result<(u64, u64), ChromIoError> {
     let elem_size = nc_type_size(nc_type)? as u64;
     let mut elems: u64 = 1;
     for &did in sub_dim_ids {
@@ -672,10 +675,21 @@ fn record_var_slab_bytes(
             .checked_mul(dims[did].1 as u64)
             .ok_or_else(|| ChromIoError::InvalidNetCdf("record slab dim product overflow".into()))?;
     }
-    let raw = elems
+    let unpadded = elems
         .checked_mul(elem_size)
         .ok_or_else(|| ChromIoError::InvalidNetCdf("record slab byte size overflow".into()))?;
-    Ok((raw + 3) & !3)
+    let padded = if vsize != u32::MAX {
+        let vp = pad4_u64(vsize as u64)?;
+        if unpadded > vp {
+            return Err(ChromIoError::InvalidNetCdf(format!(
+                "record slab unpadded size {unpadded} exceeds vsize {vsize}"
+            )));
+        }
+        vp
+    } else {
+        pad4_u64(unpadded)?
+    };
+    Ok((unpadded, padded))
 }
 
 fn decode_nc_scalar(slice: &[u8], nc_type: u32, var_name: &str) -> Result<f64, ChromIoError> {
@@ -716,12 +730,13 @@ fn read_var_f64_vec(
     let fill_value = var.attrs.get("_FillValue").and_then(NcAttr::first_f64);
 
     let apply_scaling = |raw: f64, idx: usize| -> Result<f64, ChromIoError> {
-        let mut val = raw;
+        // `_FillValue` samples stay exactly `0.0` (never shifted by `scale_factor` or `add_offset`).
         if let Some(fv) = fill_value
-            && (val - fv).abs() == 0.0
+            && (raw - fv).abs() == 0.0
         {
-            val = 0.0;
+            return Ok(0.0);
         }
+        let mut val = raw;
         if let Some(sf) = scale_factor {
             val *= sf;
         }
@@ -768,6 +783,32 @@ fn read_var_f64_vec(
                 "record variable '{}' slab size {slab_raw_bytes} exceeds vsize {}",
                 var.name, var.vsize
             )));
+        }
+
+        // Validate end-of-record offset against file length BEFORE allocating `Vec::with_capacity`
+        if n_recs > 0 {
+            let last_rec_off_u64 = var
+                .begin
+                .checked_add(
+                    ((n_recs - 1) as u64)
+                        .checked_mul(ctx.recsize)
+                        .ok_or_else(|| {
+                            ChromIoError::InvalidNetCdf("record offset multiplication overflow".into())
+                        })?,
+                )
+                .ok_or_else(|| ChromIoError::InvalidNetCdf("record offset overflow".into()))?;
+            let last_start = usize::try_from(last_rec_off_u64)
+                .map_err(|_| ChromIoError::InvalidNetCdf("record offset exceeds usize".into()))?;
+            let last_end = last_start
+                .checked_add(slab_raw_bytes)
+                .ok_or_else(|| ChromIoError::InvalidNetCdf("record end overflow".into()))?;
+            if last_end > ctx.bytes.len() {
+                return Err(ChromIoError::TruncatedInput(format!(
+                    "NetCDF record variable '{}' extends to {last_end} past EOF ({})",
+                    var.name,
+                    ctx.bytes.len()
+                )));
+            }
         }
 
         let mut out = Vec::with_capacity(total_elems);
@@ -868,7 +909,7 @@ fn read_attr_list(bytes: &[u8], cur: &mut usize) -> Result<BTreeMap<String, NcAt
         let raw_len = nelems
             .checked_mul(elem_size)
             .ok_or_else(|| ChromIoError::InvalidNetCdf("attribute length overflow".into()))?;
-        let padded = pad4(raw_len);
+        let padded = pad4_checked(raw_len)?;
         let end = cur
             .checked_add(padded)
             .ok_or_else(|| ChromIoError::InvalidNetCdf("attribute offset overflow".into()))?;
@@ -900,7 +941,7 @@ fn read_nc_string(bytes: &[u8], cur: &mut usize) -> Result<String, ChromIoError>
     if len > 65_536 {
         return Err(ChromIoError::InvalidNetCdf("NetCDF name too long".into()));
     }
-    let padded = pad4(len);
+    let padded = pad4_checked(len)?;
     let end = cur
         .checked_add(padded)
         .ok_or_else(|| ChromIoError::InvalidNetCdf("string offset overflow".into()))?;
@@ -943,8 +984,16 @@ fn nc_type_size(nc_type: u32) -> Result<usize, ChromIoError> {
     }
 }
 
-fn pad4(n: usize) -> usize {
-    (n + 3) & !3
+fn pad4_checked(n: usize) -> Result<usize, ChromIoError> {
+    n.checked_add(3)
+        .map(|v| v & !3)
+        .ok_or_else(|| ChromIoError::InvalidNetCdf("NetCDF 4-byte alignment overflow".into()))
+}
+
+fn pad4_u64(n: u64) -> Result<u64, ChromIoError> {
+    n.checked_add(3)
+        .map(|v| v & !3)
+        .ok_or_else(|| ChromIoError::InvalidNetCdf("NetCDF 4-byte alignment overflow".into()))
 }
 
 fn read_u32_be(bytes: &[u8], cur: &mut usize) -> Result<u32, ChromIoError> {

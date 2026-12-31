@@ -45,6 +45,10 @@ pub enum ChannelKind {
     Other { label: String },
 }
 
+fn default_au_unit() -> String {
+    "AU".to_string()
+}
+
 /// 3D Photodiode Array (PDA) spectrochromatogram matrix.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PdaMatrixData {
@@ -52,8 +56,30 @@ pub struct PdaMatrixData {
     pub retention_times_min: Vec<f64>,
     /// Wavelength grid in nanometers (length `N_wl`).
     pub wavelengths_nm: Vec<f64>,
-    /// Absorbance in AU, row-major `[time_idx][wavelength_idx]`.
+    /// Matrix intensities, row-major `[time_idx][wavelength_idx]`.
     pub absorbance_au: Vec<Vec<f64>>,
+    /// Physical unit of matrix intensities (defaults to `"AU"` for backwards compatibility;
+    /// e.g. `"AU"`, `"mAU"`, or `"number of detector counts"` from `MS:1000131`).
+    #[serde(default = "default_au_unit")]
+    pub intensity_unit: String,
+}
+
+impl PdaMatrixData {
+    /// Return the multiplicative scale factor converting `absorbance_au` values into true
+    /// absorbance units (`AU`), or `None` when the PDA matrix is stored in non-absorbance units
+    /// (such as raw detector counts `MS:1000131`).
+    pub fn absorbance_scale_to_au(&self) -> Option<f64> {
+        let norm = self.intensity_unit.trim().to_ascii_lowercase();
+        match norm.as_str() {
+            "au" | "abs" | "absorbance" | "absorbance unit" | "absorbance units" | "uo:0000269" => {
+                Some(1.0)
+            }
+            "mau" | "mabs" | "mod" | "milliau" => Some(1e-3),
+            "uau" | "µau" | "μau" | "microau" => Some(1e-6),
+            _ if norm.contains("uo:0000269") || norm.contains("absorbance unit") => Some(1.0),
+            _ => None,
+        }
+    }
 }
 
 /// One chromatographic detector or pump telemetry channel.

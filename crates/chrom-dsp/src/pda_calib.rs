@@ -23,7 +23,7 @@ pub struct PdaHomogeneityResult {
     pub min_similarity: f64,
     /// Mean cosine similarity across peak slices (`0..=1`).
     pub mean_similarity: f64,
-    /// Maximum spectral angle in degrees (`0..=90`).
+    /// Maximum spectral angle in degrees (`0..=180`) for signed baseline-subtracted spectra.
     pub max_spectral_angle_deg: f64,
     /// True when `min_similarity >= 0.995` and saturation guard is not triggered.
     pub homogeneous_pass: bool,
@@ -261,16 +261,28 @@ pub fn analyze_pda_homogeneity(
     };
     let max_spectral_angle_deg = min_similarity.clamp(-1.0, 1.0).acos().to_degrees();
 
-    let saturation_guard_triggered = max_abs_au > 1.2;
+    let mut warnings = Vec::new();
+    let (max_abs_au_reported, saturation_guard_triggered) =
+        if let Some(scale) = pda.absorbance_scale_to_au() {
+            let scaled = max_abs_au * scale;
+            let sat = scaled > 1.2;
+            if sat {
+                warnings.push(format!(
+                    "Beer-Lambert saturation guard triggered: peak max absorbance = {scaled:.2} AU (> 1.2 AU nonlinear regime); spectral flattening can create false heterogeneity or mask co-elution. Dilute and re-inject."
+                ));
+            }
+            (scaled, sat)
+        } else {
+            warnings.push(format!(
+                "Note: PDA intensity is reported in '{}' rather than absorbance units (AU); Beer-Lambert > 1.2 AU optical saturation guard does not apply to raw detector counts.",
+                pda.intensity_unit
+            ));
+            (max_abs_au, false)
+        };
+
     let coeluting_impurity_suspected = min_similarity < 0.995;
     let homogeneous_pass = !saturation_guard_triggered && !coeluting_impurity_suspected;
 
-    let mut warnings = Vec::new();
-    if saturation_guard_triggered {
-        warnings.push(format!(
-            "Beer-Lambert saturation guard triggered: peak max absorbance = {max_abs_au:.2} AU (> 1.2 AU nonlinear regime); spectral flattening can create false heterogeneity or mask co-elution. Dilute and re-inject."
-        ));
-    }
     if coeluting_impurity_suspected {
         warnings.push(format!(
             "Co-eluting chromophore suspected: minimum spectral similarity = {min_similarity:.4} (max spectral angle = {max_spectral_angle_deg:.2} deg)."
@@ -282,7 +294,7 @@ pub fn analyze_pda_homogeneity(
         window_start_min,
         window_end_min,
         apex_time_min: pda.retention_times_min[apex_i],
-        max_absorbance_au: max_abs_au,
+        max_absorbance_au: max_abs_au_reported,
         saturation_guard_triggered,
         min_similarity,
         mean_similarity,

@@ -47,6 +47,12 @@ impl MzmlAdapter for NativeWave1MzmlAdapter {
     }
 }
 
+enum PdaFallbackSource<'a> {
+    None,
+    Bytes(&'a [u8]),
+    FilePath(&'a Path),
+}
+
 impl OsiIndexedMzmlAdapter {
     /// Parse an in-memory `.mzML` / `<indexedmzML>` buffer via `osi_ms_core::IndexedMzmlReader`,
     /// optionally extracting additional EIC traces `(target_mz, ppm_tol)` from MS1 scans and
@@ -68,7 +74,13 @@ impl OsiIndexedMzmlAdapter {
         let first_attempt = IndexedMzmlReader::new(Cursor::new(bytes))
             .map_err(map_ms_core_err)
             .and_then(|idx| {
-                build_run_from_indexed_reader(idx, Some(bytes), raw_sha256.clone(), eic_targets, limits)
+                build_run_from_indexed_reader(
+                    idx,
+                    PdaFallbackSource::Bytes(bytes),
+                    raw_sha256.clone(),
+                    eic_targets,
+                    limits,
+                )
             });
 
         match first_attempt {
@@ -77,7 +89,13 @@ impl OsiIndexedMzmlAdapter {
                 if let Some(stripped) = strip_indexed_mzml_wrapper(bytes) {
                     let idx = IndexedMzmlReader::new(Cursor::new(stripped))
                         .map_err(map_ms_core_err)?;
-                    build_run_from_indexed_reader(idx, Some(stripped), raw_sha256, eic_targets, limits)
+                    build_run_from_indexed_reader(
+                        idx,
+                        PdaFallbackSource::Bytes(stripped),
+                        raw_sha256,
+                        eic_targets,
+                        limits,
+                    )
                 } else {
                     Err(err)
                 }
@@ -102,27 +120,13 @@ impl OsiIndexedMzmlAdapter {
         let first_attempt = IndexedMzmlReader::open(path)
             .map_err(map_ms_core_err)
             .and_then(|idx| {
-                let mut run = build_run_from_indexed_reader(
+                build_run_from_indexed_reader(
                     idx,
-                    None,
+                    PdaFallbackSource::FilePath(path),
                     raw_sha256.clone(),
                     eic_targets,
                     limits,
-                )?;
-                // Check for MS:1000804 / MS:1000617 3D PDA if osi-ms-core returned none
-                if !run
-                    .channels
-                    .iter()
-                    .any(|c| matches!(c.kind, ChannelKind::PdaMatrix))
-                    && file_len <= limits.max_file_bytes as u64
-                {
-                    let mut file = File::open(path).map_err(ChromIoError::Io)?;
-                    if let Some(pda_ch) = extract_ms1000804_pda_from_reader(&mut file, limits)? {
-                        run.channels.push(pda_ch);
-                        run.validate_finite()?;
-                    }
-                }
-                Ok(run)
+                )
             });
 
         match first_attempt {
@@ -134,7 +138,7 @@ impl OsiIndexedMzmlAdapter {
                         .map_err(map_ms_core_err)?;
                     build_run_from_indexed_reader(
                         idx,
-                        Some(stripped),
+                        PdaFallbackSource::Bytes(stripped),
                         raw_sha256,
                         eic_targets,
                         limits,
@@ -157,7 +161,7 @@ impl OsiIndexedMzmlAdapter {
         limits: &IoLimits,
     ) -> Result<ChromRun, ChromIoError> {
         let idx = IndexedMzmlReader::new(reader).map_err(map_ms_core_err)?;
-        build_run_from_indexed_reader(idx, None, raw_sha256, eic_targets, limits)
+        build_run_from_indexed_reader(idx, PdaFallbackSource::None, raw_sha256, eic_targets, limits)
     }
 }
 
@@ -215,7 +219,7 @@ fn stream_file_sha256(path: &Path) -> Result<String, ChromIoError> {
 
 fn build_run_from_indexed_reader<R: Read + Seek>(
     mut idx: IndexedMzmlReader<R>,
-    raw_bytes_opt: Option<&[u8]>,
+    pda_fallback: PdaFallbackSource<'_>,
     raw_sha256: String,
     eic_targets: &[(f64, f64)],
     limits: &IoLimits,
@@ -299,11 +303,25 @@ fn build_run_from_indexed_reader<R: Read + Seek>(
                 pda.retention_times_min,
                 pda.wavelengths_nm,
                 rows,
+                "AU".to_string(),
             ));
-        } else if let Some(raw) = raw_bytes_opt
-            && let Some(pda_ch) = extract_ms1000804_pda_from_bytes(raw, limits)?
-        {
-            channels.push(pda_ch);
+        } else {
+            let pda_opt = match pda_fallback {
+                PdaFallbackSource::Bytes(raw) => extract_ms1000804_pda_from_bytes(raw, limits)?,
+                PdaFallbackSource::FilePath(path) => {
+                    let file_len = std::fs::metadata(path).map_err(ChromIoError::Io)?.len();
+                    if file_len <= limits.max_file_bytes as u64 {
+                        let mut file = File::open(path).map_err(ChromIoError::Io)?;
+                        extract_ms1000804_pda_from_reader(&mut file, limits)?
+                    } else {
+                        None
+                    }
+                }
+                PdaFallbackSource::None => None,
+            };
+            if let Some(pda_ch) = pda_opt {
+                channels.push(pda_ch);
+            }
         }
     }
 
@@ -411,6 +429,7 @@ fn build_pda_channel(
     retention_times_min: Vec<f64>,
     wavelengths_nm: Vec<f64>,
     rows: Vec<Vec<f64>>,
+    intensity_unit: String,
 ) -> ChromChannel {
     let rep_wl_idx = wavelengths_nm
         .iter()
@@ -431,13 +450,14 @@ fn build_pda_channel(
         ),
         kind: ChannelKind::PdaMatrix,
         x_unit: AxisUnit::Minutes,
-        y_unit: "AU".into(),
+        y_unit: intensity_unit.clone(),
         x: retention_times_min.clone(),
         y: rep_y,
         pda: Some(PdaMatrixData {
             retention_times_min,
             wavelengths_nm,
             absorbance_au: rows,
+            intensity_unit,
         }),
     }
 }
@@ -448,7 +468,7 @@ fn extract_ms1000804_pda_from_reader<R: Read + Seek>(
 ) -> Result<Option<ChromChannel>, ChromIoError> {
     reader.seek(SeekFrom::Start(0)).map_err(ChromIoError::Io)?;
     let mut buf = Vec::new();
-    let mut limited = reader.take((limits.max_file_bytes as u64) + 1);
+    let mut limited = reader.take((limits.max_file_bytes as u64).saturating_add(1));
     limited.read_to_end(&mut buf).map_err(ChromIoError::Io)?;
     if buf.len() > limits.max_file_bytes {
         return Ok(None);
@@ -456,8 +476,35 @@ fn extract_ms1000804_pda_from_reader<R: Read + Seek>(
     extract_ms1000804_pda_from_bytes(&buf, limits)
 }
 
+/// Extract the `MS:1000515` intensity unit from a `<binaryDataArray>` XML block.
+fn extract_intensity_unit_from_bda(bda: &str) -> Option<String> {
+    let idx = bda.find("MS:1000515")?;
+    let tag_start = bda[..idx].rfind('<')?;
+    let tag_end = idx + bda[idx..].find('>')?;
+    let tag = &bda[tag_start..=tag_end];
+    let unit_acc = extract_xml_attr(tag, "unitAccession").unwrap_or("");
+    let unit_name = extract_xml_attr(tag, "unitName").unwrap_or("").trim();
+    if unit_acc == "MS:1000131" || unit_name.to_ascii_lowercase().contains("count") {
+        Some(if unit_name.is_empty() {
+            "number of detector counts".to_string()
+        } else {
+            unit_name.to_string()
+        })
+    } else if unit_acc == "UO:0000269" {
+        Some("AU".to_string())
+    } else if !unit_name.is_empty() {
+        Some(unit_name.to_string())
+    } else if !unit_acc.is_empty() {
+        Some(unit_acc.to_string())
+    } else {
+        None
+    }
+}
+
 /// Extract 3D PDA / UV-Vis matrices from `MS:1000804` ("electromagnetic radiation spectrum")
 /// spectra containing `MS:1000617` ("wavelength array") + `MS:1000515` ("intensity array").
+/// Enforces cumulative decompressed bytes and compression ratio caps across all `<binaryDataArray>`
+/// elements and preserves the authentic `MS:1000515` physical unit (`AU` vs `MS:1000131` counts).
 fn extract_ms1000804_pda_from_bytes(
     bytes: &[u8],
     limits: &IoLimits,
@@ -470,6 +517,9 @@ fn extract_ms1000804_pda_from_bytes(
     let mut rt_min: Vec<f64> = Vec::new();
     let mut wl_grid: Option<Vec<f64>> = None;
     let mut rows: Vec<Vec<f64>> = Vec::new();
+    let mut detected_intensity_unit: Option<String> = None;
+    let mut cumulative_decompressed: usize = 0;
+    let mut cumulative_compressed: usize = 0;
     let max_cells = limits.max_uncompressed_bytes / 8;
 
     let mut pos = 0usize;
@@ -518,6 +568,9 @@ fn extract_ms1000804_pda_from_bytes(
             if !is_wl && !is_int {
                 continue;
             }
+            if is_int && detected_intensity_unit.is_none() {
+                detected_intensity_unit = extract_intensity_unit_from_bda(bda);
+            }
             let is_f64 = bda.contains("MS:1000523");
             let is_f32 = bda.contains("MS:1000521");
             if !is_f64 && !is_f32 {
@@ -535,17 +588,56 @@ fn extract_ms1000804_pda_from_bytes(
             let Ok(decoded) = BASE64.decode(b64_str) else {
                 continue;
             };
+            let remaining_budget = limits
+                .max_uncompressed_bytes
+                .saturating_sub(cumulative_decompressed);
+            if remaining_budget == 0 {
+                return Err(ChromIoError::DecompressionBomb(format!(
+                    "mzML MS:1000804 PDA cumulative decompressed bytes exceeded limit {}",
+                    limits.max_uncompressed_bytes
+                )));
+            }
             let raw_floats = if is_zlib {
+                let comp_len = decoded.len();
                 let mut dec = ZlibDecoder::new(&decoded[..]);
                 let mut out = Vec::new();
-                let mut lim = dec.by_ref().take((limits.max_uncompressed_bytes as u64) + 1);
-                if lim.read_to_end(&mut out).is_err() || out.len() > limits.max_uncompressed_bytes {
+                let mut lim = dec
+                    .by_ref()
+                    .take((remaining_budget as u64).saturating_add(1));
+                if lim.read_to_end(&mut out).is_err() || out.len() > remaining_budget {
                     return Err(ChromIoError::DecompressionBomb(
                         "mzML MS:1000804 PDA binaryDataArray exceeded decompression limit".into(),
                     ));
                 }
+                if comp_len > 0 && out.len() > 64 * 1024 {
+                    let ratio = out.len() as f64 / comp_len as f64;
+                    if ratio > limits.max_compression_ratio {
+                        return Err(ChromIoError::DecompressionBomb(format!(
+                            "mzML MS:1000804 PDA binaryDataArray ratio {ratio:.1}x exceeds limit {:.1}x",
+                            limits.max_compression_ratio
+                        )));
+                    }
+                }
+                cumulative_compressed = cumulative_compressed.saturating_add(comp_len);
+                cumulative_decompressed = cumulative_decompressed.saturating_add(out.len());
+                if cumulative_compressed > 0 && cumulative_decompressed > 64 * 1024 {
+                    let cum_ratio =
+                        cumulative_decompressed as f64 / cumulative_compressed as f64;
+                    if cum_ratio > limits.max_compression_ratio {
+                        return Err(ChromIoError::DecompressionBomb(format!(
+                            "mzML MS:1000804 PDA cumulative ratio {cum_ratio:.1}x exceeds limit {:.1}x",
+                            limits.max_compression_ratio
+                        )));
+                    }
+                }
                 out
             } else {
+                if decoded.len() > remaining_budget {
+                    return Err(ChromIoError::DecompressionBomb(
+                        "mzML MS:1000804 PDA uncompressed array exceeded limit".into(),
+                    ));
+                }
+                cumulative_decompressed = cumulative_decompressed.saturating_add(decoded.len());
                 decoded
             };
             let vals: Vec<f64> = if is_f64 {
@@ -606,8 +698,11 @@ fn extract_ms1000804_pda_from_bytes(
         rows.push(ints);
     }
 
+    let intensity_unit = detected_intensity_unit.unwrap_or_else(|| "AU".to_string());
     match wl_grid {
-        Some(wls) if !rt_min.is_empty() => Ok(Some(build_pda_channel(rt_min, wls, rows))),
+        Some(wls) if !rt_min.is_empty() => {
+            Ok(Some(build_pda_channel(rt_min, wls, rows, intensity_unit)))
+        }
         _ => Ok(None),
     }
 }

@@ -297,25 +297,41 @@ impl LegacyResCompound {
         };
 
         // Traverse CFB red-black directory tree preserving full Storage/Stream paths;
-        // fall back to flat scan when Root Entry has NOSTREAM child (minimal synthetic CFB).
+        // enforce strict depth (<= 32), entry caps, and cycle detection.
+        // Fall back to flat scan when Root Entry has NOSTREAM child (minimal synthetic CFB).
+        const MAX_DIR_DEPTH: usize = 32;
         let mut ordered_streams: Vec<(String, usize)> = Vec::new();
         if let Some(root_entry) = root_entry_opt
             && root_entry.child_id != NOSTREAM
         {
             let mut visited_nodes: HashSet<usize> = HashSet::new();
-            let mut stack: Vec<(usize, String)> = vec![(root_entry.child_id as usize, String::new())];
-            while let Some((node_idx, prefix)) = stack.pop() {
+            let max_visited = limits.max_entries.saturating_mul(4).max(4096);
+            let mut stack: Vec<(usize, String, usize)> =
+                vec![(root_entry.child_id as usize, String::new(), 0usize)];
+            while let Some((node_idx, prefix, depth)) = stack.pop() {
+                if depth > MAX_DIR_DEPTH {
+                    return Err(ChromIoError::CfbBoundsError(format!(
+                        "CFB directory depth {depth} exceeds maximum {MAX_DIR_DEPTH}"
+                    )));
+                }
                 if !visited_nodes.insert(node_idx) {
-                    continue;
+                    return Err(ChromIoError::CfbCycleDetected {
+                        sector: node_idx as u32,
+                    });
+                }
+                if visited_nodes.len() > max_visited {
+                    return Err(ChromIoError::DecompressionBomb(format!(
+                        "CFB directory node count exceeds limit {max_visited}"
+                    )));
                 }
                 let Some(Some(entry)) = dir_entries.get(node_idx) else {
                     continue;
                 };
                 if entry.right_sibling != NOSTREAM {
-                    stack.push((entry.right_sibling as usize, prefix.clone()));
+                    stack.push((entry.right_sibling as usize, prefix.clone(), depth));
                 }
                 if entry.left_sibling != NOSTREAM {
-                    stack.push((entry.left_sibling as usize, prefix.clone()));
+                    stack.push((entry.left_sibling as usize, prefix.clone(), depth));
                 }
                 let full_path = if prefix.is_empty() {
                     entry.name.clone()
@@ -323,9 +339,20 @@ impl LegacyResCompound {
                     format!("{prefix}/{}", entry.name)
                 };
                 if entry.obj_type == 1 && entry.child_id != NOSTREAM {
+                    if depth + 1 > MAX_DIR_DEPTH {
+                        return Err(ChromIoError::CfbBoundsError(format!(
+                            "CFB storage nesting depth exceeds maximum {MAX_DIR_DEPTH}"
+                        )));
+                    }
                     // Storage directory node
-                    stack.push((entry.child_id as usize, full_path));
+                    stack.push((entry.child_id as usize, full_path, depth + 1));
                 } else if entry.obj_type == 2 {
+                    if ordered_streams.len() >= limits.max_entries {
+                        return Err(ChromIoError::DecompressionBomb(format!(
+                            "CFB stream count exceeds max_entries {}",
+                            limits.max_entries
+                        )));
+                    }
                     ordered_streams.push((full_path, node_idx));
                 }
             }
@@ -334,6 +361,12 @@ impl LegacyResCompound {
                 if let Some(entry) = opt
                     && entry.obj_type == 2
                 {
+                    if ordered_streams.len() >= limits.max_entries {
+                        return Err(ChromIoError::DecompressionBomb(format!(
+                            "CFB stream count exceeds max_entries {}",
+                            limits.max_entries
+                        )));
+                    }
                     ordered_streams.push((entry.name.clone(), idx));
                 }
             }
@@ -879,7 +912,13 @@ fn read_minifat_chain(
     start_sector: u32,
     stream_size: usize,
 ) -> Result<Vec<u8>, ChromIoError> {
-    let mut out = Vec::with_capacity(stream_size);
+    if stream_size > mini_stream.len() {
+        return Err(ChromIoError::TruncatedInput(format!(
+            "MiniFAT stream size {stream_size} exceeds mini-stream length {}",
+            mini_stream.len()
+        )));
+    }
+    let mut out = Vec::with_capacity(stream_size.min(mini_stream.len()));
     let mut visited = HashSet::new();
     let mut cur = start_sector;
 

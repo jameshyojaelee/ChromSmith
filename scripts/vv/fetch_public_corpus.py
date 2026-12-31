@@ -199,7 +199,7 @@ DATASET_SPECS: list[dict[str, Any]] = [
         "notes": "Full-scale real untargeted LC-MS/MS run from microalgal co-culture (~32 MB)",
     },
     # -------------------------------------------------------------------------
-    # Family B: Real ANDI-Chrom & ANDI-MS NetCDF-3 .cdf files (11 files)
+    # Family B: Real ANDI-Chrom & ANDI-MS NetCDF-3 .cdf files (10 unique files)
     # -------------------------------------------------------------------------
     {
         "id": "cdf_cheminfo_agilent_hplc",
@@ -218,15 +218,6 @@ DATASET_SPECS: list[dict[str, Any]] = [
         "license": "MIT",
         "source": "cheminfo/netcdf-gcms",
         "notes": "Real Agilent HPLC ANDI-Chrom NetCDF-3 file #2",
-    },
-    {
-        "id": "cdf_cheminfo_p071",
-        "family": "andi_cdf",
-        "rel_path": "cdf/cheminfo_P071.CDF",
-        "url": "https://raw.githubusercontent.com/cheminfo/netcdfjs/main/src/__tests__/data/P071.CDF",
-        "license": "MIT",
-        "source": "cheminfo/netcdfjs",
-        "notes": "Real ANDI-Chrom NetCDF-3 chromatogram P071.CDF",
     },
     {
         "id": "cdf_cheminfo_agilent_gcms_tic",

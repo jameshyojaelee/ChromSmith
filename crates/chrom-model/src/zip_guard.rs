@@ -10,6 +10,8 @@ use crate::error::ChromModelError;
 const LFH_SIG: u32 = 0x0403_4b50;
 const CDH_SIG: u32 = 0x0201_4b50;
 const EOCD_SIG: u32 = 0x0605_4b50;
+const ZIP64_EOCD_SIG: u32 = 0x0606_4b50;
+const ZIP64_EOCD_LOCATOR_SIG: u32 = 0x0706_4b50;
 
 /// Strict safety caps applied to every ZIP archive read across ChromSmith.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -113,9 +115,64 @@ pub fn read_zip_guarded(
         ChromModelError::ArchiveFormat("ZIP End-of-Central-Directory record not found".into())
     })?;
 
-    let entry_count = read_u16_le(bytes, eocd_pos + 10)? as usize;
-    let cd_size = read_u32_le(bytes, eocd_pos + 12)? as usize;
-    let cd_offset = read_u32_le(bytes, eocd_pos + 16)? as usize;
+    let raw_entry_count = read_u16_le(bytes, eocd_pos + 10)?;
+    let raw_cd_size = read_u32_le(bytes, eocd_pos + 12)?;
+    let raw_cd_offset = read_u32_le(bytes, eocd_pos + 16)?;
+
+    let mut entry_count_u64 = raw_entry_count as u64;
+    let mut cd_size_u64 = raw_cd_size as u64;
+    let mut cd_offset_u64 = raw_cd_offset as u64;
+
+    let needs_zip64_eocd = raw_entry_count == u16::MAX
+        || raw_cd_size == u32::MAX
+        || raw_cd_offset == u32::MAX;
+
+    if eocd_pos >= 20 && read_u32_le(bytes, eocd_pos - 20)? == ZIP64_EOCD_LOCATOR_SIG {
+        let loc_pos = eocd_pos - 20;
+        let eocd64_off_u64 = read_u64_le(bytes, loc_pos + 8)?;
+        let eocd64_off = usize::try_from(eocd64_off_u64).map_err(|_| {
+            ChromModelError::ArchiveFormat("ZIP64 EOCD offset exceeds usize".into())
+        })?;
+        let eocd64_min_end = eocd64_off
+            .checked_add(56)
+            .ok_or_else(|| ChromModelError::ArchiveFormat("ZIP64 EOCD offset overflow".into()))?;
+        if eocd64_min_end > loc_pos {
+            return Err(ChromModelError::ArchiveFormat(
+                "ZIP64 EOCD record out of bounds".into(),
+            ));
+        }
+        if read_u32_le(bytes, eocd64_off)? != ZIP64_EOCD_SIG {
+            return Err(ChromModelError::ArchiveFormat(
+                "invalid ZIP64 EOCD record signature".into(),
+            ));
+        }
+        let z64_entries = read_u64_le(bytes, eocd64_off + 32)?;
+        let z64_cd_size = read_u64_le(bytes, eocd64_off + 40)?;
+        let z64_cd_offset = read_u64_le(bytes, eocd64_off + 48)?;
+        if raw_entry_count == u16::MAX {
+            entry_count_u64 = z64_entries;
+        }
+        if raw_cd_size == u32::MAX {
+            cd_size_u64 = z64_cd_size;
+        }
+        if raw_cd_offset == u32::MAX {
+            cd_offset_u64 = z64_cd_offset;
+        }
+    } else if needs_zip64_eocd {
+        return Err(ChromModelError::ArchiveFormat(
+            "ZIP64 EOCD sentinel present without ZIP64 EOCD locator".into(),
+        ));
+    }
+
+    let entry_count = usize::try_from(entry_count_u64).map_err(|_| {
+        ChromModelError::ZipSafetyLimit("ZIP64 entry count exceeds usize".into())
+    })?;
+    let cd_size = usize::try_from(cd_size_u64).map_err(|_| {
+        ChromModelError::ArchiveFormat("ZIP64 central directory size exceeds usize".into())
+    })?;
+    let cd_offset = usize::try_from(cd_offset_u64).map_err(|_| {
+        ChromModelError::ArchiveFormat("ZIP64 central directory offset exceeds usize".into())
+    })?;
 
     if entry_count > limits.max_entries {
         return Err(ChromModelError::ZipSafetyLimit(format!(
@@ -279,7 +336,9 @@ pub fn read_zip_guarded(
             8 => {
                 // Stream-inflate with hard byte cap (+1 sentinel byte to detect bomb overflow!)
                 let mut decoder = DeflateDecoder::new(comp_slice);
-                let mut limited = decoder.by_ref().take((remaining_budget as u64) + 1);
+                let mut limited = decoder
+                    .by_ref()
+                    .take((remaining_budget as u64).saturating_add(1));
                 let mut out = Vec::new();
                 limited.read_to_end(&mut out).map_err(|e| {
                     ChromModelError::ArchiveFormat(format!("deflate error in '{name}': {e}"))

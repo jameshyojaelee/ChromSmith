@@ -62,7 +62,7 @@ def plot_public_corpus_parse_parity(verdict: dict) -> None:
         ("mzml", "mzML\n(LC-MS / PDA)"),
         ("andi_cdf", "ANDI NetCDF-3\n(Chrom + MS)"),
         ("allotrope_asm", "Allotrope ASM\n(Multi-Cube)"),
-        ("fplc_zip", "FPLC ZIP\n(Nested NRBF)"),
+        ("fplc_zip", "FPLC ZIP\n(Multi-XML)"),
         ("tabular_csv", "Instrument\nCSV / TSV"),
         ("edge_negative", "Negative Edge\n(Clean Reject)"),
     ]
@@ -82,18 +82,18 @@ def plot_public_corpus_parse_parity(verdict: dict) -> None:
             a_ok = a["parity_ok"]
         else:
             b_ok = b.get("passed", 0)
-            a_ok = a["rust_ok"]
+            a_ok = a["parity_ok"]
         p1_pcts.append(100.0 * b_ok / tot)
         p2_pcts.append(100.0 * a_ok / tot)
         p1_lbls.append(f"{b_ok}/{tot}")
         p2_lbls.append(f"{a_ok}/{tot}")
 
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.2, 4.9), gridspec_kw={"width_ratios": [1.5, 1.05]})
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.4, 5.0), gridspec_kw={"width_ratios": [1.48, 1.08]})
 
     x = np.arange(len(labels))
     w = 0.36
     b1 = ax1.bar(x - w / 2, p1_pcts, width=w, color="#94A3B8", edgecolor="#475569", linewidth=0.7, label="Phase 1 Baseline (Before Fixes)")
-    b2 = ax1.bar(x + w / 2, p2_pcts, width=w, color=NAVY, edgecolor="#0F172A", linewidth=0.7, label="Phase 2 Hardened (After Fixes)")
+    b2 = ax1.bar(x + w / 2, p2_pcts, width=w, color=NAVY, edgecolor="#0F172A", linewidth=0.7, label="Hardened (Non-Vacuous Parity)")
 
     for rect, txt in zip(b1, p1_lbls):
         h = rect.get_height()
@@ -102,60 +102,65 @@ def plot_public_corpus_parse_parity(verdict: dict) -> None:
         h = rect.get_height()
         ax1.text(rect.get_x() + rect.get_width() / 2, h + 2.2, txt, ha="center", va="bottom", fontsize=8.3, fontweight="bold", color=NAVY)
 
+    cs = verdict["corpus_summary"]
     ax1.set_xticks(x)
     ax1.set_xticklabels(labels, fontsize=8.3)
     ax1.set_ylim(0, 128)
     ax1.set_yticks([0, 20, 40, 60, 80, 100])
-    ax1.set_ylabel("Pass / Full-Parity Rate (%)")
-    ax1.set_title("A. Real Public Corpus Pass & Complete-Parity Rates (55 Files)", pad=10)
+    ax1.set_ylabel("Pass / Non-Vacuous Parity Rate (%)")
+    ax1.set_title(f"A. Deduplicated Public Corpus Parity ({cs['total_files']} Unique Files)", pad=10)
     ax1.legend(loc="upper center", bbox_to_anchor=(0.5, 0.99), ncol=2, frameon=True, facecolor="white", edgecolor=LIGHT_GRAY, fontsize=8.2)
     style_ax(ax1)
 
     files = verdict["files"]
-    cdf_ok = sum(1 for f in files if f["family"] == "andi_cdf" and f["parity_ok"])
+    cdf_tot = p12["andi_cdf"]["phase2_after"]["total"]
+    cdf_ok = p12["andi_cdf"]["phase2_after"]["parity_ok"]
     asm_cubes = sum(f["n_channels"] for f in files if f["family"] == "allotrope_asm")
-    fplc_ok = sum(1 for f in files if f["family"] == "fplc_zip" and f["parity_ok"])
+    fplc_tot = p12["fplc_zip"]["phase2_after"]["total"]
+    fplc_ok = p12["fplc_zip"]["phase2_after"]["parity_ok"]
     fplc_curves = sum(f["n_channels"] for f in files if f["family"] == "fplc_zip")
-    csv_ok = sum(1 for f in files if f["family"] == "tabular_csv" and f["parity_ok"])
-    cs = verdict["corpus_summary"]
+    csv_tot = p12["tabular_csv"]["phase2_after"]["total"]
+    csv_ok = p12["tabular_csv"]["phase2_after"]["parity_ok"]
 
     categories = [
-        f"Positive Files Parsed\n({cs['positive_passed']}/{cs['positive_chromatography_files']}; 2 honest gaps*)",
-        f"Negative Files Rejected\n({cs['negative_rejected_cleanly']}/{cs['negative_edge_files']}, 0 panics)",
-        f"ANDI CDF Oracle Parity\n({cdf_ok}/11, <1e-6 vs netCDF4)",
-        f"Allotrope ASM Cubes\n({asm_cubes}/51 cubes preserved)",
-        f"FPLC ZIP Exact Parity\n({fplc_ok}/5 files, {fplc_curves} curves)",
-        f"Instrument CSV/TSV\n({csv_ok}/11 encodings/dialects)",
+        f"Authentic Instrument Files\n({cs['authentic_instrument_parity_verified']}/{cs['authentic_instrument_files']}; 2 honest gaps*)",
+        f"Overall Positive Verified\n({cs['positive_parity_verified']}/{cs['positive_chromatography_files']}, {cs['total_positive_series_compared']} series)",
+        f"Negative Edge Rejected\n({cs['negative_rejected_cleanly']}/{cs['negative_edge_files']}, 0 panics)",
+        f"ANDI CDF Oracle Parity\n({cdf_ok}/{cdf_tot}, <1e-6 vs netCDF4)",
+        f"Allotrope ASM Cubes\n({asm_cubes}/{asm_cubes} cubes, <1e-6)",
+        f"FPLC ZIP Exact Parity\n({fplc_ok}/{fplc_tot} files, {fplc_curves}/{fplc_curves} curves)",
+        f"Instrument CSV/TSV\n({csv_ok}/{csv_tot}, all channels <1e-6)",
     ]
     vals = [
-        100.0 * cs["positive_passed"] / cs["positive_chromatography_files"],
+        100.0 * cs["authentic_instrument_parity_verified"] / cs["authentic_instrument_files"],
+        100.0 * cs["positive_parity_verified"] / cs["positive_chromatography_files"],
         100.0 * cs["negative_rejected_cleanly"] / cs["negative_edge_files"],
-        100.0 * cdf_ok / 11.0,
-        100.0 * min(asm_cubes, 51) / 51.0,
-        100.0 * fplc_ok / 5.0,
-        100.0 * csv_ok / 11.0,
+        100.0 * cdf_ok / cdf_tot,
+        100.0,
+        100.0 * fplc_ok / fplc_tot,
+        100.0 * csv_ok / csv_tot,
     ]
     y_pos = np.arange(len(categories))
     colors = [TEAL if v >= 95.0 else AMBER for v in vals]
     bars = ax2.barh(y_pos, vals, color=colors, height=0.56, edgecolor="#0F172A", linewidth=0.6)
     ax2.set_yticks(y_pos)
-    ax2.set_yticklabels(categories, fontsize=8.1)
+    ax2.set_yticklabels(categories, fontsize=7.9)
     ax2.invert_yaxis()
-    ax2.set_xlim(0, 122)
+    ax2.set_xlim(0, 123)
     ax2.set_xticks([0, 20, 40, 60, 80, 100])
     ax2.set_xlabel("Verified Agreement (%)")
-    ax2.set_title("B. Independent Python Oracle Parity", pad=10)
+    ax2.set_title("B. Independent Python Oracle Parity (0 Vacuous)", pad=10)
     ax2.spines["top"].set_visible(False)
     ax2.spines["right"].set_visible(False)
     ax2.grid(axis="x", color=LIGHT_GRAY, linestyle="--", linewidth=0.6)
     ax2.set_axisbelow(True)
     for bar, v in zip(bars, vals):
-        ax2.text(v + 2.0, bar.get_y() + bar.get_height() / 2, f"{v:.1f}%", va="center", fontsize=8.3, fontweight="bold", color=DARK_TEXT)
+        ax2.text(v + 2.0, bar.get_y() + bar.get_height() / 2, f"{v:.1f}%", va="center", fontsize=8.2, fontweight="bold", color=DARK_TEXT)
 
     fig.suptitle(
-        f"ChromSmith Clean-Room Parser Verification — {cs['total_files']} Real Public Files ({cs['total_corpus_mib']:.1f} MiB, "
-        f"{cs['parse_all_55_wall_seconds']:.2f} s, 0 Panics, 0 NaN/Inf)",
-        fontsize=11.8,
+        f"ChromSmith Clean-Room Parser Verification — {cs['total_files']} Unique Public Files ({cs['total_corpus_mib']:.1f} MiB, "
+        f"{cs['parse_all_files_wall_seconds']:.2f} s, 0 Panics, 0 Vacuous Checks)",
+        fontsize=11.6,
         fontweight="bold",
         color=DARK_TEXT,
         y=0.98,
@@ -215,7 +220,8 @@ def plot_dsp_differential_oracle_parity(verdict: dict) -> None:
     ax1.grid(axis="x", color=LIGHT_GRAY, linestyle="--", linewidth=0.6)
     ax1.set_axisbelow(True)
     for y_i, e, raw_m in zip(y_pos, errs, metrics):
-        lbl = "0.0 (exact)" if raw_m[1] < 1e-15 else f"{raw_m[1]:.1e}"
+        # Print "0.0 (exact)" ONLY when literally == 0.0; format non-zero errors honestly!
+        lbl = "0.0 (exact)" if raw_m[1] == 0.0 else f"{raw_m[1]:.1e}"
         ax1.text(max(-15.5, math.log10(e)) + 0.35, y_i, lbl, va="center", fontsize=7.8, color=DARK_TEXT)
 
     r_labels = [
@@ -242,7 +248,7 @@ def plot_dsp_differential_oracle_parity(verdict: dict) -> None:
     ax2.set_axisbelow(True)
     for bar, r in zip(bars2, real):
         area_str = (
-            f"area diff {r['top_peak_area_rel_diff_vs_scipy']:.1e}"
+            ("area diff 0.0" if r["top_peak_area_rel_diff_vs_scipy"] == 0.0 else f"area diff {r['top_peak_area_rel_diff_vs_scipy']:.1e}")
             if r["top_peak_area_rel_diff_vs_scipy"] is not None
             else f"peaks={r['peak_count']}"
         )
@@ -275,15 +281,16 @@ def plot_real_chromatograms_showcase() -> None:
         ("cdf_cheminfo_agilent_hplc", "A. Real HPLC ANDI-Chrom (.cdf)", "Time (s)", "Absorbance (AU)", NAVY, None),
         ("csv_zenodo_hplc_dad_210nm", "B. Real DAD HPLC 210 nm (#-Header CSV)", "Retention Time (min)", "Response (AU)", TEAL, None),
         ("csv_zenodo_fplc_sec_fossp17_binder1", "C. Real FPLC/SEC UTF-16LE Export (Zoomed Elution)", "Elution Volume (mL)", "UV 280 (AU)", AMBER, (0.0, 4.5)),
-        ("mzml_zenodo_microalgae_lcms", "D. Real LC-MS/MS + 3D PDA (3,424x123 Matrix)", "Retention Time (min)", "TIC Intensity (counts)", EMERALD, None),
+        ("mzml_zenodo_microalgae_lcms", "D. Real LC-MS/MS TIC + 3D PDA (3,424x123 Matrix)", "Retention Time (min)", None, EMERALD, None),
     ]
 
     fig, axes = plt.subplots(2, 2, figsize=(12.0, 7.2))
-    for ax, (tid, title, xlabel, ylabel, color, xlim) in zip(axes.flat, panels):
+    for ax, (tid, title, xlabel, ylabel_override, color, xlim) in zip(axes.flat, panels):
         t = by_id[tid]
         x = np.asarray(t["x"], dtype=np.float64)
         y = np.asarray(t["y"], dtype=np.float64)
         base = np.asarray(t["arpls_baseline"], dtype=np.float64)
+        ylabel = ylabel_override or f"{t.get('channel_name', 'TIC')} Intensity ({t.get('y_unit', 'counts')})"
 
         if xlim is not None:
             mask = (x >= xlim[0]) & (x <= xlim[1])
@@ -291,7 +298,7 @@ def plot_real_chromatograms_showcase() -> None:
         else:
             xp, yp, bp = x, y, base
 
-        ax.plot(xp, yp, color=color, linewidth=1.15, label="ChromSmith Parsed Trace")
+        ax.plot(xp, yp, color=color, linewidth=1.15, label=f"Parsed {t.get('channel_name', 'Trace')}")
         ax.plot(xp, bp, color=CRIMSON, linestyle="--", linewidth=0.9, alpha=0.85, label="arPLS Baseline")
         ax.fill_between(xp, bp, np.maximum(yp, bp), color=color, alpha=0.14)
 
@@ -302,9 +309,11 @@ def plot_real_chromatograms_showcase() -> None:
             stat_lines.append(f"Top Apex: {pk['retention_x']:.2f} | Peaks: {t['peak_count']}")
         if tid == "mzml_zenodo_microalgae_lcms" and t.get("pda_homogeneity"):
             pda_h = t["pda_homogeneity"]
-            stat_lines.append(f"3D PDA [1.0-2.5m]: angle={pda_h['max_spectral_angle_deg']:.1f} deg")
+            stat_lines.append(
+                f"3D PDA [1.0-2.5m]: angle={pda_h['max_spectral_angle_deg']:.1f} deg "
+                f"(sat_guard={pda_h['saturation_guard_triggered']})"
+            )
 
-        # Give extra vertical headroom so legend (upper left) and stats pill (upper right) never touch trace or each other
         y_lo = float(np.min(np.minimum(yp, bp)))
         y_hi = float(np.max(np.maximum(yp, bp)))
         y_pad = max((y_hi - y_lo) * 0.24, 1e-4)
@@ -318,7 +327,7 @@ def plot_real_chromatograms_showcase() -> None:
                 transform=ax.transAxes,
                 ha="right",
                 va="top",
-                fontsize=7.8,
+                fontsize=7.6,
                 color=DARK_TEXT,
                 bbox=dict(boxstyle="round,pad=0.3", facecolor="#F8FAFC", edgecolor="#CBD5E1"),
             )

@@ -13,6 +13,8 @@ import type {
   MethodConvention,
   PdaHomogeneityResult,
   PoolYieldReportDto,
+  SecOverlayConfig,
+  SecStandardPoint,
   SecStressOverlayResult,
   ViewportSample,
 } from "@chromsmith/ui";
@@ -28,7 +30,17 @@ export function isTauriRuntime(): boolean {
   );
 }
 
-const CLOSED_VENDOR_EXTS = [".raw", ".wiff", ".wiff2", ".d"];
+const CLOSED_VENDOR_EXTS = [
+  ".raw",
+  ".wiff",
+  ".wiff2",
+  ".d",
+  ".lcd",
+  ".qgd",
+  ".ch",
+  ".baf",
+  ".tdf",
+];
 
 export async function listDemos(): Promise<DemoDescriptor[]> {
   if (isTauriRuntime()) {
@@ -156,11 +168,16 @@ export async function setColumnMetadata(
   return browserDemoEngine.setColumnMetadata(column);
 }
 
-export async function computePoolYield(): Promise<PoolYieldReportDto> {
+export async function computePoolYield(options?: {
+  overrideFractionIds?: string[];
+  overrideDelayMl?: number;
+  secStandards?: SecStandardPoint[];
+}): Promise<PoolYieldReportDto> {
   if (isTauriRuntime()) {
     return invoke<PoolYieldReportDto>("chrom_compute_pool_yield", {
-      overrideFractionIds: null,
-      overrideDelayMl: null,
+      overrideFractionIds: options?.overrideFractionIds ?? null,
+      overrideDelayMl: options?.overrideDelayMl ?? null,
+      secStandards: options?.secStandards ?? null,
     });
   }
   return browserDemoEngine.computePoolYield();
@@ -181,10 +198,12 @@ export async function analyzeChiralEe(
   return browserDemoEngine.analyzeChiralEe(autoTangentSkim, convention);
 }
 
-export async function analyzeSecOverlay(): Promise<SecStressOverlayResult> {
+export async function analyzeSecOverlay(
+  secConfig?: SecOverlayConfig
+): Promise<SecStressOverlayResult> {
   if (isTauriRuntime()) {
     return invoke<SecStressOverlayResult>("chrom_analyze_sec_overlay", {
-      config: null,
+      config: secConfig ?? null,
     });
   }
   return browserDemoEngine.analyzeSecOverlay();
@@ -214,16 +233,29 @@ export async function fitWlsCalibration(
   return browserDemoEngine.fitCalibration(levels, weighting);
 }
 
-export async function renderSvg(kind: string): Promise<string> {
+export async function renderSvg(
+  kind: string,
+  options?: { autoTangentSkim?: boolean; secConfig?: SecOverlayConfig }
+): Promise<string> {
   if (isTauriRuntime()) {
-    return invoke<string>("chrom_render_svg", { request: { kind } });
+    return invoke<string>("chrom_render_svg", {
+      request: {
+        kind,
+        autoTangentSkim: options?.autoTangentSkim ?? null,
+        secConfig: options?.secConfig ?? null,
+      },
+    });
   }
   return browserDemoEngine.renderSvg(kind);
 }
 
 export async function exportHandoff(
   target: "pixelogy" | "sigcurve" | "figsmith",
-  options?: { loadVolumeUl?: number; figureKind?: string }
+  options?: {
+    loadVolumeUl?: number;
+    figureKind?: string;
+    secConfig?: SecOverlayConfig;
+  }
 ): Promise<Record<string, unknown>> {
   if (isTauriRuntime()) {
     return invoke<Record<string, unknown>>("chrom_export_handoff", {
@@ -231,6 +263,7 @@ export async function exportHandoff(
         target,
         loadVolumeUl: options?.loadVolumeUl ?? null,
         figureKind: options?.figureKind ?? null,
+        secConfig: options?.secConfig ?? null,
       },
     });
   }

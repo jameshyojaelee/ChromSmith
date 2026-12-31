@@ -802,6 +802,7 @@ pub fn demo_pda_coeluting_saturation() -> PdaDemoBundle {
                     retention_times_min: times,
                     wavelengths_nm: wavelengths,
                     absorbance_au: matrix,
+                    intensity_unit: "AU".into(),
                 }),
             },
         ],

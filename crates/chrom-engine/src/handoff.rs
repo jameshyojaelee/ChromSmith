@@ -1,5 +1,6 @@
 use chrom_dsp::{
-    PoolYieldResult, SecStressOverlayResult, channel_volumes_ml, compute_pool_yield,
+    PoolYieldResult, SecStressOverlayResult, apply_injection_zero_and_delay, channel_volumes_ml,
+    compute_pool_yield,
 };
 use chrom_model::{ChromRun, POSTURE_NOTICE, sha256_hex};
 use chrom_render::sanitize_svg_firewall;
@@ -211,12 +212,36 @@ pub fn export_pixelogy_gel_manifest(
         )
     });
 
+    // Derive the exact interactive delay_ml used to compute `pool` by comparing the unshifted
+    // collector window start of the selected fractions against `pool.uv_window_start_ml`
+    // (honors interactive desktop/session delay slider overrides instead of only run.delay_config).
+    let effective_delay_ml = apply_injection_zero_and_delay(run, 0.0)
+        .ok()
+        .and_then(|zero_view| {
+            let min_collector_start = zero_view
+                .fractions
+                .iter()
+                .filter(|f| {
+                    pool.pooled_fraction_ids
+                        .iter()
+                        .any(|id| id == &f.id || id == &f.label)
+                })
+                .map(|f| f.collector_start_ml)
+                .fold(f64::INFINITY, f64::min);
+            if min_collector_start.is_finite() && pool.uv_window_start_ml.is_finite() {
+                Some(min_collector_start - pool.uv_window_start_ml)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(run.delay_config.uv_to_fraction_ml);
+
     for frac_id in &pool.pooled_fraction_ids {
         let single_ids = [frac_id.clone()];
         let frac_ug = compute_pool_yield(
             run,
             &single_ids,
-            run.delay_config.uv_to_fraction_ml,
+            effective_delay_ml,
             pool_baseline.as_deref(),
         )
         .ok()

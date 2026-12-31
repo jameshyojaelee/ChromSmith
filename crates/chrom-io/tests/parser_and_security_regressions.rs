@@ -404,3 +404,245 @@ fn mzml_broken_index_offset_falls_back_cleanly() {
     assert_eq!(run.channels.len(), 1);
     assert_eq!(run.channels[0].y, vec![100.0, 5000.0, 200.0]);
 }
+
+#[test]
+fn mzml_ms1000804_only_parse_file_parity_and_detector_counts_unit() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD as BASE64;
+
+    let wl_raw: Vec<u8> = [220.0_f32, 254.0, 280.0]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    let int_raw: Vec<u8> = [1000.0_f32, 18_500.0, 4200.0]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    let wb64 = BASE64.encode(wl_raw);
+    let ib64 = BASE64.encode(int_raw);
+
+    let mut spectra_xml = String::new();
+    for (idx, rt) in [1.0_f64, 1.5, 2.0].iter().enumerate() {
+        spectra_xml.push_str(&format!(
+            r#"
+      <spectrum index="{idx}" id="scan={idx}" defaultArrayLength="3">
+        <cvParam cvRef="MS" accession="MS:1000804" name="electromagnetic radiation spectrum" value=""/>
+        <scanList count="1"><scan><cvParam cvRef="MS" accession="MS:1000016" name="scan start time" value="{rt}" unitCvRef="UO" unitAccession="UO:0000031" unitName="minute"/></scan></scanList>
+        <binaryDataArrayList count="2">
+          <binaryDataArray encodedLength="{}">
+            <cvParam cvRef="MS" accession="MS:1000521" name="32-bit float"/>
+            <cvParam cvRef="MS" accession="MS:1000576" name="no compression"/>
+            <cvParam cvRef="MS" accession="MS:1000617" name="wavelength array" unitAccession="UO:0000018" unitName="nanometer"/>
+            <binary>{wb64}</binary>
+          </binaryDataArray>
+          <binaryDataArray encodedLength="{}">
+            <cvParam cvRef="MS" accession="MS:1000521" name="32-bit float"/>
+            <cvParam cvRef="MS" accession="MS:1000576" name="no compression"/>
+            <cvParam cvRef="MS" accession="MS:1000515" name="intensity array" unitCvRef="MS" unitAccession="MS:1000131" unitName="number of detector counts"/>
+            <binary>{ib64}</binary>
+          </binaryDataArray>
+        </binaryDataArrayList>
+      </spectrum>"#,
+            wb64.len(),
+            ib64.len()
+        ));
+    }
+    let doc = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<mzML xmlns="http://psi.hupo.org/ms/mzml" version="1.1.0" id="pda-only-804">
+  <run id="pda-only-804">
+    <spectrumList count="3">{spectra_xml}
+    </spectrumList>
+  </run>
+</mzML>"#
+    );
+
+    let limits = IoLimits::default();
+    let run_bytes = OsiIndexedMzmlAdapter
+        .parse_bytes_with_eics(doc.as_bytes(), &[], &limits)
+        .expect("parse_bytes_with_eics on MS:1000804-only mzML");
+
+    let tmp_path = std::env::temp_dir().join("chromsmith_test_pda804_only.mzML");
+    std::fs::write(&tmp_path, doc.as_bytes()).unwrap();
+    let run_file = OsiIndexedMzmlAdapter
+        .parse_file(&tmp_path, &[], &limits)
+        .expect("parse_file on MS:1000804-only mzML");
+    let _ = std::fs::remove_file(&tmp_path);
+
+    // Exact parity: both return 1 PDA channel (no bogus TIC_streamed!) with detector counts unit
+    assert_eq!(run_bytes.channels.len(), 1);
+    assert_eq!(run_file.channels.len(), 1);
+    assert_eq!(run_bytes.channels[0].id, "pda_3d");
+    assert_eq!(run_file.channels[0].id, "pda_3d");
+    assert_eq!(run_file.channels[0].y_unit, "number of detector counts");
+    assert_eq!(
+        run_file.channels[0].pda.as_ref().unwrap().intensity_unit,
+        "number of detector counts"
+    );
+    assert_eq!(run_bytes.modality, Modality::AnalyticalHplc);
+    assert_eq!(run_file.modality, Modality::AnalyticalHplc);
+}
+
+#[test]
+fn tabular_dual_axis_and_stacked_tidy_csv_splits_cleanly() {
+    let csv = concat!(
+        "time,volume,rna,a280,a260\n",
+        "0.0,0.00,noRNA,0.01,0.005\n",
+        "1.0,0.50,noRNA,0.05,0.025\n",
+        "2.0,1.00,noRNA,0.80,0.400\n",
+        "3.0,1.50,noRNA,0.04,0.020\n",
+        "4.0,2.00,noRNA,0.01,0.005\n",
+        "0.0,0.00,plusRNA,0.01,0.008\n",
+        "1.0,0.50,plusRNA,0.06,0.090\n",
+        "2.0,1.00,plusRNA,0.90,1.350\n",
+        "3.0,1.50,plusRNA,0.05,0.075\n",
+        "4.0,2.00,plusRNA,0.01,0.008\n",
+    );
+    let run = parse_tabular_chromatogram(csv.as_bytes(), "tidy-sec", &IoLimits::default()).unwrap();
+    // 2 groups x 3 numeric cols (volume, a280, a260) = 6 channels
+    assert_eq!(run.channels.len(), 6);
+    // `volume` must NEVER default to UvAbsorbance
+    let vol_ch = run.channels.iter().find(|c| c.name.starts_with("volume")).unwrap();
+    assert!(matches!(vol_ch.kind, ChannelKind::Other { .. }));
+    // Primary signal channel must be `a280 [noRNA]` with strictly increasing x
+    let prim = run.primary_signal_channel().unwrap();
+    assert!(prim.name.starts_with("a280"));
+    assert_eq!(prim.x.len(), 5);
+    assert!(prim.x.windows(2).all(|w| w[1] > w[0]));
+    // Split note recorded in events
+    assert!(run.events.iter().any(|e| e.label.contains("noRNA") && e.label.contains("plusRNA")));
+}
+
+#[test]
+fn andi_cdf_single_record_short_unpadded_fillvalue_and_truncated_oom_guard() {
+    fn pad4(v: &mut Vec<u8>) {
+        while !v.len().is_multiple_of(4) {
+            v.push(0);
+        }
+    }
+    fn w_str(v: &mut Vec<u8>, s: &str) {
+        v.extend_from_slice(&(s.len() as u32).to_be_bytes());
+        v.extend_from_slice(s.as_bytes());
+        pad4(v);
+    }
+
+    // Build a NetCDF-3 file with a SINGLE NC_SHORT record variable `ordinate_values`
+    // (unpadded 2-byte record stride!), _FillValue = -999, scale_factor = 2.0, add_offset = 100.0
+    let mut hdr = Vec::new();
+    hdr.extend_from_slice(b"CDF\x01");
+    hdr.extend_from_slice(&3u32.to_be_bytes()); // numrecs = 3
+    hdr.extend_from_slice(&10u32.to_be_bytes());
+    hdr.extend_from_slice(&1u32.to_be_bytes());
+    w_str(&mut hdr, "point_number");
+    hdr.extend_from_slice(&0u32.to_be_bytes()); // unlimited!
+    hdr.extend_from_slice(&0u32.to_be_bytes());
+    hdr.extend_from_slice(&0u32.to_be_bytes());
+    hdr.extend_from_slice(&11u32.to_be_bytes());
+    hdr.extend_from_slice(&1u32.to_be_bytes());
+
+    w_str(&mut hdr, "ordinate_values");
+    hdr.extend_from_slice(&1u32.to_be_bytes());
+    hdr.extend_from_slice(&0u32.to_be_bytes());
+    hdr.extend_from_slice(&12u32.to_be_bytes());
+    hdr.extend_from_slice(&3u32.to_be_bytes());
+    w_str(&mut hdr, "_FillValue");
+    hdr.extend_from_slice(&3u32.to_be_bytes()); // NC_SHORT
+    hdr.extend_from_slice(&1u32.to_be_bytes());
+    hdr.extend_from_slice(&(-999i16).to_be_bytes());
+    pad4(&mut hdr);
+    w_str(&mut hdr, "scale_factor");
+    hdr.extend_from_slice(&6u32.to_be_bytes());
+    hdr.extend_from_slice(&1u32.to_be_bytes());
+    hdr.extend_from_slice(&2.0_f64.to_be_bytes());
+    w_str(&mut hdr, "add_offset");
+    hdr.extend_from_slice(&6u32.to_be_bytes());
+    hdr.extend_from_slice(&1u32.to_be_bytes());
+    hdr.extend_from_slice(&100.0_f64.to_be_bytes());
+    hdr.extend_from_slice(&3u32.to_be_bytes()); // NC_SHORT
+    hdr.extend_from_slice(&4u32.to_be_bytes()); // header vsize padded to 4, but single record var is unpadded 2B on disk!
+    let pos0 = hdr.len();
+    hdr.extend_from_slice(&0u32.to_be_bytes());
+
+    let data_base = hdr.len() as u32;
+    hdr[pos0..pos0 + 4].copy_from_slice(&data_base.to_be_bytes());
+    // 3 packed 2-byte shorts (6 bytes total): 10, -999 (_FillValue), 20
+    hdr.extend_from_slice(&10i16.to_be_bytes());
+    hdr.extend_from_slice(&(-999i16).to_be_bytes());
+    hdr.extend_from_slice(&20i16.to_be_bytes());
+
+    let parsed = AndiChromCdf::parse_bytes(&hdr, &IoLimits::default()).unwrap();
+    // 10*2+100 = 120; _FillValue stays EXACTLY 0.0 (NOT 100.0!); 20*2+100 = 140
+    assert_eq!(parsed.run.channels[0].y, vec![120.0, 0.0, 140.0]);
+
+    // Now forge numrecs = 5_000_000 on this tiny file -> must reject cleanly as TruncatedInput without OOM!
+    let mut bad = hdr.clone();
+    bad[4..8].copy_from_slice(&5_000_000u32.to_be_bytes());
+    let err = AndiChromCdf::parse_bytes(&bad, &IoLimits::default()).unwrap_err();
+    assert!(matches!(err, ChromIoError::TruncatedInput(_)), "got {err:?}");
+}
+
+#[test]
+fn cfb_directory_cycle_returns_cycle_error_and_nrbf_bad_layout_rejected() {
+    // 1. CFB directory cycle: root -> child 1 -> left_sibling 1 (self-cycle)
+    let mut cfb = chrom_io::legacy_res::write_cfb_v3(&[("Metadata".into(), b"{}".to_vec())]).unwrap();
+    // Locate first_dir_sector from header [48..52]
+    let dir_sid = u32::from_le_bytes(cfb[48..52].try_into().unwrap()) as usize;
+    let dir_off = (1 + dir_sid) * 512;
+    // Root Entry child_id = 1
+    cfb[dir_off + 76..dir_off + 80].copy_from_slice(&1u32.to_le_bytes());
+    // Dir entry 1 left_sibling = 1 (self-cycle!)
+    cfb[dir_off + 128 + 68..dir_off + 128 + 72].copy_from_slice(&1u32.to_le_bytes());
+    let err = LegacyResCompound::read_cfb_streams(&cfb, &IoLimits::default()).unwrap_err();
+    assert!(matches!(err, ChromIoError::CfbCycleDetected { .. }), "got {err:?}");
+
+    // 2. NRBF magic with unsupported record layout (0x05 instead of 0x0F) must return InvalidArchive
+    let bad_nrbf = vec![
+        0x00, 0x01, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+    let nested = write_zip_entries(&[
+        ZipEntryInput {
+            name: "CoordinateData.Volumes".into(),
+            data: bad_nrbf.clone(),
+            compress: false,
+        },
+        ZipEntryInput {
+            name: "CoordinateData.Amplitudes".into(),
+            data: bad_nrbf,
+            compress: false,
+        },
+    ])
+    .unwrap();
+    let xml = r#"<?xml version="1.0" encoding="utf-8"?><Chromatogram><Curves><Curve><Name>UV</Name><CurvePoints><CurvePoint><BinaryCurvePointsFileName>c1</BinaryCurvePointsFileName></CurvePoint></CurvePoints></Curve></Curves></Chromatogram>"#;
+    let outer = write_zip_entries(&[
+        ZipEntryInput { name: "Chrom.1.Xml".into(), data: xml.as_bytes().to_vec(), compress: false },
+        ZipEntryInput { name: "c1".into(), data: nested, compress: false },
+    ])
+    .unwrap();
+    let err2 = PurificationZipArchive::parse_bytes(&outer, &IoLimits::default()).unwrap_err();
+    assert!(matches!(err2, ChromIoError::InvalidArchive(_)), "got {err2:?}");
+
+    // 3. Multi-chromatogram FPLC ZIP extracts curves from ALL <Chromatogram> XML manifests
+    let raw_xy: Vec<u8> = [0.0_f32, 1.0, 2.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+    let c1_zip = write_zip_entries(&[
+        ZipEntryInput { name: "CoordinateData.Volumes".into(), data: raw_xy.clone(), compress: false },
+        ZipEntryInput { name: "CoordinateData.Amplitudes".into(), data: raw_xy.clone(), compress: false },
+    ])
+    .unwrap();
+    let c2_zip = write_zip_entries(&[
+        ZipEntryInput { name: "CoordinateData.Volumes".into(), data: raw_xy.clone(), compress: false },
+        ZipEntryInput { name: "CoordinateData.Amplitudes".into(), data: raw_xy, compress: false },
+    ])
+    .unwrap();
+    let xml1 = r#"<?xml version="1.0" encoding="utf-8"?><Chromatogram><ChromatogramName>Chrom.1</ChromatogramName><Curves><Curve CurveDataType="UV"><Name>UV 1_280</Name><CurvePoints><CurvePoint><BinaryCurvePointsFileName>c1</BinaryCurvePointsFileName></CurvePoint></CurvePoints></Curve></Curves></Chromatogram>"#;
+    let xml2 = r#"<?xml version="1.0" encoding="utf-8"?><Chromatogram><ChromatogramName>Column Performance Test</ChromatogramName><Curves><Curve CurveDataType="Conductivity"><Name>Cond</Name><CurvePoints><CurvePoint><BinaryCurvePointsFileName>c2</BinaryCurvePointsFileName></CurvePoint></CurvePoints></Curve></Curves></Chromatogram>"#;
+    let multi = write_zip_entries(&[
+        ZipEntryInput { name: "Chrom.1.Xml".into(), data: xml1.as_bytes().to_vec(), compress: false },
+        ZipEntryInput { name: "Column Performance Test.Xml".into(), data: xml2.as_bytes().to_vec(), compress: false },
+        ZipEntryInput { name: "c1".into(), data: c1_zip, compress: false },
+        ZipEntryInput { name: "c2".into(), data: c2_zip, compress: false },
+    ])
+    .unwrap();
+    let run_multi = PurificationZipArchive::parse_bytes(&multi, &IoLimits::default()).unwrap();
+    assert_eq!(run_multi.channels.len(), 2, "must extract curves from ALL <Chromatogram> XMLs");
+}

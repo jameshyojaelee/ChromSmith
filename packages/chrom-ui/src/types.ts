@@ -41,12 +41,29 @@ export type ChannelKind =
   | { type: "tic" }
   | { type: "bpc" }
   | { type: "eic"; target_mz: number; ppm_tol: number }
-  | { type: "pda_matrix" };
+  | { type: "srm"; transition: string }
+  | { type: "pda_matrix" }
+  | { type: "other"; label: string };
 
 export interface PdaMatrixData {
   retention_times_min: number[];
   wavelengths_nm: number[];
   absorbance_au: number[][];
+  intensity_unit?: string;
+}
+
+export interface SecStandardPoint {
+  name: string;
+  elution_volume_ml: number;
+  molecular_weight_kda: number;
+}
+
+export interface SecOverlayConfig {
+  hmw_window: [number, number];
+  monomer_window: [number, number];
+  lmw_window: [number, number];
+  excipient_mask_window?: [number, number] | null;
+  recovery_alert_threshold_pct: number;
 }
 
 export interface ChromChannel {

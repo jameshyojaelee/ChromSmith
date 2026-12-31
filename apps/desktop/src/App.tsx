@@ -26,7 +26,7 @@ export const App: React.FC = () => {
   const [demos, setDemos] = useState<DemoDescriptor[]>([]);
   const [snapshot, setSnapshot] = useState<DesktopSnapshotDto | null>(null);
   const [darkMode, setDarkMode] = useState(false);
-  const [strictOffline, setStrictOffline] = useState(false);
+  const [strictOffline, setStrictOffline] = useState(true);
   const [aiOpen, setAiOpen] = useState(true);
   const [leftWidth, setLeftWidth] = useState(258);
   const [rightWidth, setRightWidth] = useState(318);

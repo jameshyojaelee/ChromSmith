@@ -56,6 +56,7 @@ struct ChannelSummary {
     y_last_5: Vec<f64>,
     has_pda: bool,
     pda_shape: Option<(usize, usize)>,
+    pda_intensity_unit: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -137,6 +138,7 @@ fn summarize_channel(ch: &ChromChannel) -> ChannelSummary {
         .pda
         .as_ref()
         .map(|p| (p.retention_times_min.len(), p.wavelengths_nm.len()));
+    let pda_intensity_unit = ch.pda.as_ref().map(|p| p.intensity_unit.clone());
 
     ChannelSummary {
         id: ch.id.clone(),
@@ -156,6 +158,7 @@ fn summarize_channel(ch: &ChromChannel) -> ChannelSummary {
         y_last_5,
         has_pda: ch.pda.is_some(),
         pda_shape,
+        pda_intensity_unit,
     }
 }
 
@@ -492,6 +495,7 @@ fn cmd_dsp_oracle(cases_path: &Path) -> Result<(), String> {
             retention_times_min: inp.pda_rt.clone(),
             wavelengths_nm: inp.pda_wl.clone(),
             absorbance_au: inp.pda_abs_pure.clone(),
+            intensity_unit: "AU".into(),
         },
         inp.pda_rt[0],
         *inp.pda_rt.last().unwrap(),
@@ -502,6 +506,7 @@ fn cmd_dsp_oracle(cases_path: &Path) -> Result<(), String> {
             retention_times_min: inp.pda_rt.clone(),
             wavelengths_nm: inp.pda_wl.clone(),
             absorbance_au: inp.pda_abs_impure.clone(),
+            intensity_unit: "AU".into(),
         },
         inp.pda_rt[0],
         *inp.pda_rt.last().unwrap(),
@@ -678,6 +683,8 @@ struct RealTraceCase {
     path: String,
     #[serde(default)]
     pda_window: Option<(f64, f64)>,
+    #[serde(default)]
+    prefer_tic: bool,
 }
 
 fn cmd_real_trace_dsp(cases_path: &Path) -> Result<(), String> {
@@ -708,9 +715,13 @@ fn cmd_real_trace_dsp(cases_path: &Path) -> Result<(), String> {
             }
         };
 
-        let ch = run
-            .primary_signal_channel()
-            .ok_or_else(|| format!("{}: no primary channel", c.id))?;
+        let ch = if c.prefer_tic {
+            run.channel_by_pred(|k| matches!(k, ChannelKind::Tic))
+                .or_else(|| run.primary_signal_channel())
+        } else {
+            run.primary_signal_channel()
+        }
+        .ok_or_else(|| format!("{}: no primary channel", c.id))?;
         // Subsample uniformly if > 6000 pts so arPLS oracle stays crisp and fast
         let stride = (ch.x.len() / 4000).max(1);
         let x: Vec<f64> = ch.x.iter().step_by(stride).copied().collect();
@@ -765,6 +776,8 @@ fn cmd_real_trace_dsp(cases_path: &Path) -> Result<(), String> {
 
         out.push(json!({
             "id": c.id,
+            "channel_id": ch.id,
+            "channel_name": ch.name,
             "n_points": x.len(),
             "x_unit": format!("{:?}", ch.x_unit),
             "y_unit": ch.y_unit,

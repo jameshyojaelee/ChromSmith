@@ -128,3 +128,59 @@ fn zip_guard_rejects_duplicate_entries_and_normalizes_backslashes() {
     let map = read_zip_guarded(&bs, &ZipGuardLimits::default()).unwrap();
     assert!(map.contains_key("dir/curve.bin"));
 }
+
+#[test]
+fn zip_guard_parses_zip64_eocd64_locator_and_rejects_missing_locator() {
+    // Build a valid ZIP, then rewrite its EOCD to use ZIP64 EOCD64 record + locator
+    let base = write_zip_entries(&[ZipEntryInput {
+        name: "hello.txt".into(),
+        data: b"zip64-ok".to_vec(),
+        compress: false,
+    }])
+    .unwrap();
+    // Base ends with 22-byte EOCD
+    let eocd_pos = base.len() - 22;
+    let cd_size = u32::from_le_bytes(base[eocd_pos + 12..eocd_pos + 16].try_into().unwrap()) as u64;
+    let cd_offset = u32::from_le_bytes(base[eocd_pos + 16..eocd_pos + 20].try_into().unwrap()) as u64;
+
+    let mut z64 = base[..eocd_pos].to_vec();
+    let eocd64_off = z64.len() as u64;
+    // ZIP64 End of Central Directory Record (56 bytes)
+    z64.extend_from_slice(&0x0606_4b50u32.to_le_bytes());
+    z64.extend_from_slice(&44u64.to_le_bytes()); // remaining size
+    z64.extend_from_slice(&45u16.to_le_bytes()); // version made by
+    z64.extend_from_slice(&45u16.to_le_bytes()); // version needed
+    z64.extend_from_slice(&0u32.to_le_bytes()); // disk
+    z64.extend_from_slice(&0u32.to_le_bytes()); // cd disk
+    z64.extend_from_slice(&1u64.to_le_bytes()); // entries on disk
+    z64.extend_from_slice(&1u64.to_le_bytes()); // total entries
+    z64.extend_from_slice(&cd_size.to_le_bytes());
+    z64.extend_from_slice(&cd_offset.to_le_bytes());
+
+    // ZIP64 End of Central Directory Locator (20 bytes)
+    z64.extend_from_slice(&0x0706_4b50u32.to_le_bytes());
+    z64.extend_from_slice(&0u32.to_le_bytes());
+    z64.extend_from_slice(&eocd64_off.to_le_bytes());
+    z64.extend_from_slice(&1u32.to_le_bytes());
+
+    // Classic EOCD with sentinels (0xFFFF / 0xFFFFFFFF)
+    z64.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    z64.extend_from_slice(&0u16.to_le_bytes());
+    z64.extend_from_slice(&0u16.to_le_bytes());
+    z64.extend_from_slice(&0xFFFFu16.to_le_bytes());
+    z64.extend_from_slice(&0xFFFFu16.to_le_bytes());
+    z64.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    z64.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    z64.extend_from_slice(&0u16.to_le_bytes());
+
+    let parsed = read_zip_guarded(&z64, &ZipGuardLimits::default()).expect("valid ZIP64 EOCD64");
+    assert_eq!(parsed.get("hello.txt").unwrap(), b"zip64-ok");
+
+    // EOCD sentinel without locator must fail cleanly
+    let mut bad = base.clone();
+    bad[eocd_pos + 10..eocd_pos + 12].copy_from_slice(&0xFFFFu16.to_le_bytes());
+    assert!(matches!(
+        read_zip_guarded(&bad, &ZipGuardLimits::default()),
+        Err(ChromModelError::ArchiveFormat(_))
+    ));
+}

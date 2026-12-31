@@ -1,17 +1,26 @@
 {
-  "schema_version": "chromsmith-public-vv-verdict.v2",
-  "generated_at_utc": "2026-12-31T03:58:00.858446+00:00",
+  "schema_version": "chromsmith-public-vv-verdict.v3",
+  "generated_at_utc": "2026-12-31T04:26:04.327162+00:00",
   "corpus_summary": {
-    "total_files": 55,
-    "positive_chromatography_files": 50,
-    "positive_passed": 48,
+    "total_files": 54,
+    "unique_sha256_count": 54,
+    "positive_chromatography_files": 49,
+    "positive_passed": 47,
+    "positive_parity_verified": 47,
+    "authentic_instrument_files": 43,
+    "authentic_instrument_passed": 41,
+    "authentic_instrument_parity_verified": 41,
+    "open_synthetic_fixture_files": 6,
+    "open_synthetic_fixture_passed": 6,
     "negative_edge_files": 5,
     "negative_rejected_cleanly": 5,
+    "total_positive_series_compared": 175,
+    "vacuous_positive_passes": 0,
     "total_panics": 0,
     "total_nan_inf_violations": 0,
-    "total_corpus_mib": 129.24,
-    "parse_all_55_wall_seconds": 2.66,
-    "child_peak_rss_mib": 136.1,
+    "total_corpus_mib": 126.84,
+    "parse_all_files_wall_seconds": 1.829,
+    "child_peak_rss_mib": 138.71,
     "known_honest_codec_gaps": [
       {
         "id": "mzml_pwiz_zstd",
@@ -37,19 +46,21 @@
         "total": 18,
         "rust_ok": 16,
         "parity_ok": 16,
-        "panics": 0
+        "panics": 0,
+        "series_compared": 40
       }
     },
     "andi_cdf": {
       "phase1_before": {
         "passed": 3,
-        "total": 11
+        "total": 10
       },
       "phase2_after": {
-        "total": 11,
-        "rust_ok": 11,
-        "parity_ok": 11,
-        "panics": 0
+        "total": 10,
+        "rust_ok": 10,
+        "parity_ok": 10,
+        "panics": 0,
+        "series_compared": 10
       }
     },
     "allotrope_asm": {
@@ -62,7 +73,8 @@
         "total": 5,
         "rust_ok": 5,
         "parity_ok": 5,
-        "panics": 0
+        "panics": 0,
+        "series_compared": 51
       }
     },
     "fplc_zip": {
@@ -74,7 +86,8 @@
         "total": 5,
         "rust_ok": 5,
         "parity_ok": 5,
-        "panics": 0
+        "panics": 0,
+        "series_compared": 50
       }
     },
     "tabular_csv": {
@@ -86,7 +99,8 @@
         "total": 11,
         "rust_ok": 11,
         "parity_ok": 11,
-        "panics": 0
+        "panics": 0,
+        "series_compared": 24
       }
     },
     "edge_negative": {
@@ -98,7 +112,8 @@
         "total": 5,
         "rust_ok": 0,
         "parity_ok": 5,
-        "panics": 0
+        "panics": 0,
+        "series_compared": 5
       }
     }
   },
@@ -106,6 +121,7 @@
     {
       "id": "mzml_pwiz_tiny_1_1",
       "family": "mzml",
+      "provenance_kind": "instrument",
       "license": "Apache-2.0",
       "source": "ProteoWizard/pwiz",
       "size_bytes": 25072,
@@ -113,17 +129,24 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 2,
+      "channel_kinds": [
+        "Tic",
+        "Srm { transition: \"sic\" }"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": 0,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 2,
       "parity_ok": true,
-      "parity_detail": "ch=2, max_i_sum_rel_diff=0.00e+00"
+      "parity_detail": "ch=2 (Srm/Tic), max_i_sum_rel_diff=0.00e+00"
     },
     {
       "id": "mzml_pwiz_small_1_1",
       "family": "mzml",
+      "provenance_kind": "instrument",
       "license": "Apache-2.0",
       "source": "ProteoWizard/pwiz",
       "size_bytes": 5103183,
@@ -131,17 +154,23 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 1,
+      "channel_kinds": [
+        "Tic"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": 6,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 1,
       "parity_ok": true,
-      "parity_detail": "ch=1, max_i_sum_rel_diff=3.80e-08"
+      "parity_detail": "ch=1 (Tic), max_i_sum_rel_diff=3.80e-08"
     },
     {
       "id": "mzml_pwiz_zstd",
       "family": "mzml",
+      "provenance_kind": "instrument",
       "license": "Apache-2.0",
       "source": "ProteoWizard/pwiz",
       "size_bytes": 10720,
@@ -149,17 +178,21 @@
       "rust_ok": false,
       "panicked": false,
       "n_channels": 0,
+      "channel_kinds": [],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": null,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": "invalid XML document: missing or invalid parameter unsupported binaryDataArray compression scheme in mzml",
+      "compared": 0,
       "parity_ok": false,
       "parity_detail": "invalid XML document: missing or invalid parameter unsupported binaryDataArray compression scheme in mzml"
     },
     {
       "id": "mzml_openms_uv_vis_pda",
       "family": "mzml",
+      "provenance_kind": "instrument",
       "license": "BSD-3-Clause",
       "source": "OpenMS/OpenMS",
       "size_bytes": 57960,
@@ -167,17 +200,23 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 1,
+      "channel_kinds": [
+        "Other { label: \"chromatogram_0\" }"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": 16,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 1,
       "parity_ok": true,
-      "parity_detail": "ch=1, max_i_sum_rel_diff=0.00e+00"
+      "parity_detail": "ch=1 (Other), max_i_sum_rel_diff=7.02e-08"
     },
     {
       "id": "mzml_openms_mrm_srm",
       "family": "mzml",
+      "provenance_kind": "instrument",
       "license": "BSD-3-Clause",
       "source": "OpenMS/OpenMS",
       "size_bytes": 433117,
@@ -185,17 +224,25 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 3,
+      "channel_kinds": [
+        "Srm { transition: \"chromatogram=spectrum=2\" }",
+        "Srm { transition: \"chromatogram=spectrum=1\" }",
+        "Srm { transition: \"chromatogram=spectrum=21\" }"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": 372,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 3,
       "parity_ok": true,
-      "parity_detail": "ch=3, max_i_sum_rel_diff=0.00e+00"
+      "parity_detail": "ch=3 (Srm), max_i_sum_rel_diff=0.00e+00"
     },
     {
       "id": "mzml_openms_chrom_only",
       "family": "mzml",
+      "provenance_kind": "instrument",
       "license": "BSD-3-Clause",
       "source": "OpenMS/OpenMS",
       "size_bytes": 47820,
@@ -203,17 +250,40 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 18,
+      "channel_kinds": [
+        "Other { label: \"1\" }",
+        "Other { label: \"2\" }",
+        "Other { label: \"3\" }",
+        "Other { label: \"4\" }",
+        "Other { label: \"5\" }",
+        "Other { label: \"6\" }",
+        "Other { label: \"7\" }",
+        "Other { label: \"8\" }",
+        "Other { label: \"9\" }",
+        "Other { label: \"10\" }",
+        "Other { label: \"11\" }",
+        "Other { label: \"12\" }",
+        "Other { label: \"13\" }",
+        "Other { label: \"16\" }",
+        "Other { label: \"14\" }",
+        "Other { label: \"17\" }",
+        "Other { label: \"15\" }",
+        "Other { label: \"18\" }"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": 1,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 18,
       "parity_ok": true,
-      "parity_detail": "ch=18, max_i_sum_rel_diff=0.00e+00"
+      "parity_detail": "ch=18 (Other), max_i_sum_rel_diff=2.61e-16"
     },
     {
       "id": "mzml_openms_indexed_1",
       "family": "mzml",
+      "provenance_kind": "instrument",
       "license": "BSD-3-Clause",
       "source": "OpenMS/OpenMS",
       "size_bytes": 668113,
@@ -221,17 +291,23 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 1,
+      "channel_kinds": [
+        "Tic"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": 6,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 1,
       "parity_ok": true,
-      "parity_detail": "ch=1, max_i_sum_rel_diff=3.80e-08"
+      "parity_detail": "ch=1 (Tic), max_i_sum_rel_diff=3.80e-08"
     },
     {
       "id": "mzml_openms_4_indexed",
       "family": "mzml",
+      "provenance_kind": "instrument",
       "license": "BSD-3-Clause",
       "source": "OpenMS/OpenMS",
       "size_bytes": 27526,
@@ -239,17 +315,23 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 1,
+      "channel_kinds": [
+        "Tic"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": null,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 1,
       "parity_ok": true,
-      "parity_detail": "ch=1, max_i_sum_rel_diff=0.00e+00"
+      "parity_detail": "ch=1 (Tic), max_i_sum_rel_diff=0.00e+00"
     },
     {
       "id": "mzml_openms_6_compressed",
       "family": "mzml",
+      "provenance_kind": "instrument",
       "license": "BSD-3-Clause",
       "source": "OpenMS/OpenMS",
       "size_bytes": 21191,
@@ -257,17 +339,23 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 1,
+      "channel_kinds": [
+        "Tic"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": null,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 1,
       "parity_ok": true,
-      "parity_detail": "ch=1, max_i_sum_rel_diff=0.00e+00"
+      "parity_detail": "ch=1 (Tic), max_i_sum_rel_diff=0.00e+00"
     },
     {
       "id": "mzml_openms_6_uncompressed",
       "family": "mzml",
+      "provenance_kind": "instrument",
       "license": "BSD-3-Clause",
       "source": "OpenMS/OpenMS",
       "size_bytes": 37434,
@@ -275,17 +363,23 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 1,
+      "channel_kinds": [
+        "Tic"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": null,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 1,
       "parity_ok": true,
-      "parity_detail": "ch=1, max_i_sum_rel_diff=0.00e+00"
+      "parity_detail": "ch=1 (Tic), max_i_sum_rel_diff=0.00e+00"
     },
     {
       "id": "mzml_openms_elution_peak",
       "family": "mzml",
+      "provenance_kind": "instrument",
       "license": "BSD-3-Clause",
       "source": "OpenMS/OpenMS",
       "size_bytes": 728997,
@@ -293,17 +387,23 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 1,
+      "channel_kinds": [
+        "Tic"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": 18,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 1,
       "parity_ok": true,
-      "parity_detail": "ch=1, max_i_sum_rel_diff=0.00e+00"
+      "parity_detail": "ch=1 (Tic), max_i_sum_rel_diff=0.00e+00"
     },
     {
       "id": "mzml_openms_indexed_2_broken",
       "family": "mzml",
+      "provenance_kind": "instrument",
       "license": "BSD-3-Clause",
       "source": "OpenMS/OpenMS",
       "size_bytes": 3203,
@@ -311,17 +411,21 @@
       "rust_ok": false,
       "panicked": false,
       "n_channels": 0,
+      "channel_kinds": [],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": null,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": "missing required chromatographic series: mzML contains no <chromatogram>, EIC, MS scan, or 3D PDA series",
+      "compared": 0,
       "parity_ok": false,
       "parity_detail": "missing required chromatographic series: mzML contains no <chromatogram>, EIC, MS scan, or 3D PDA series"
     },
     {
       "id": "mzml_pymzml_mini_chrom",
       "family": "mzml",
+      "provenance_kind": "instrument",
       "license": "MIT",
       "source": "pymzml/pymzML",
       "size_bytes": 24807,
@@ -329,17 +433,25 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 3,
+      "channel_kinds": [
+        "Srm { transition: \"DECOY_24891_FLEQHGVNFQEINIDEHPEK/3_y6\" }",
+        "Other { label: \"4092_IEVLDYQAGDEAGIK/2_y7\" }",
+        "Other { label: \"54036_LEKELEEKKEALELAIDQASR/3_y6\" }"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": 32,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 3,
       "parity_ok": true,
-      "parity_detail": "ch=3, max_i_sum_rel_diff=0.00e+00"
+      "parity_detail": "ch=3 (Other/Srm), max_i_sum_rel_diff=0.00e+00"
     },
     {
       "id": "mzml_pymzml_mini_numpress_chrom",
       "family": "mzml",
+      "provenance_kind": "instrument",
       "license": "MIT",
       "source": "pymzml/pymzML",
       "size_bytes": 20597,
@@ -347,17 +459,23 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 1,
+      "channel_kinds": [
+        "Other { label: \"some_test_id\" }"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": 4,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 1,
       "parity_ok": true,
-      "parity_detail": "ch=1, max_i_sum_rel_diff=0.00e+00"
+      "parity_detail": "ch=1 (Other), max_i_sum_rel_diff=0.00e+00"
     },
     {
       "id": "mzml_pymzml_example",
       "family": "mzml",
+      "provenance_kind": "instrument",
       "license": "MIT",
       "source": "pymzml/pymzML",
       "size_bytes": 211794,
@@ -365,17 +483,23 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 1,
+      "channel_kinds": [
+        "Tic"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": 187,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 1,
       "parity_ok": true,
-      "parity_detail": "ch=1, max_i_sum_rel_diff=0.00e+00"
+      "parity_detail": "ch=1 (Tic), max_i_sum_rel_diff=0.00e+00"
     },
     {
       "id": "mzml_pyteomics_test",
       "family": "mzml",
+      "provenance_kind": "instrument",
       "license": "Apache-2.0",
       "source": "levitsky/pyteomics",
       "size_bytes": 445302,
@@ -383,17 +507,23 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 1,
+      "channel_kinds": [
+        "Tic"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": 6,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 1,
       "parity_ok": true,
-      "parity_detail": "ch=1, max_i_sum_rel_diff=3.80e-08"
+      "parity_detail": "ch=1 (Tic), max_i_sum_rel_diff=3.80e-08"
     },
     {
       "id": "mzml_mzdata_small",
       "family": "mzml",
+      "provenance_kind": "instrument",
       "license": "Apache-2.0",
       "source": "mobiusklein/mzdata",
       "size_bytes": 3421947,
@@ -401,17 +531,23 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 1,
+      "channel_kinds": [
+        "Tic"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": 6,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 1,
       "parity_ok": true,
-      "parity_detail": "ch=1, max_i_sum_rel_diff=0.00e+00"
+      "parity_detail": "ch=1 (Tic), max_i_sum_rel_diff=0.00e+00"
     },
     {
       "id": "mzml_zenodo_microalgae_lcms",
       "family": "mzml",
+      "provenance_kind": "instrument",
       "license": "CC-BY-4.0",
       "source": "Zenodo:10143233",
       "size_bytes": 32160378,
@@ -419,6 +555,11 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 3,
+      "channel_kinds": [
+        "Tic",
+        "UvAbsorbance { wavelength_nm: 280.0 }",
+        "PdaMatrix"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": 25,
@@ -428,13 +569,18 @@
           123
         ]
       ],
+      "pda_intensity_units": [
+        "number of detector counts"
+      ],
       "rust_error": null,
+      "compared": 3,
       "parity_ok": true,
-      "parity_detail": "ch=3, max_i_sum_rel_diff=6.55e-08, 3D_PDA=[3424, 123]"
+      "parity_detail": "ch=3 (PdaMatrix/Tic/UvAbsorbance), max_i_sum_rel_diff=6.55e-08, 3D_PDA=[3424, 123]"
     },
     {
       "id": "cdf_cheminfo_agilent_hplc",
       "family": "andi_cdf",
+      "provenance_kind": "instrument",
       "license": "MIT",
       "source": "cheminfo/netcdf-gcms",
       "size_bytes": 21508,
@@ -442,17 +588,23 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 1,
+      "channel_kinds": [
+        "UvAbsorbance { wavelength_nm: 254.0 }"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": 9,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 1,
       "parity_ok": true,
       "parity_detail": "ANDI-Chrom (ASTM E1947) n=4651, y_sum_rel_diff=0.00e+00"
     },
     {
       "id": "cdf_cheminfo_agilent_hplc2",
       "family": "andi_cdf",
+      "provenance_kind": "instrument",
       "license": "MIT",
       "source": "cheminfo/netcdf-gcms",
       "size_bytes": 21232,
@@ -460,35 +612,23 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 1,
+      "channel_kinds": [
+        "UvAbsorbance { wavelength_nm: 254.0 }"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": 57,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 1,
       "parity_ok": true,
       "parity_detail": "ANDI-Chrom (ASTM E1947) n=1645, y_sum_rel_diff=0.00e+00"
     },
     {
-      "id": "cdf_cheminfo_p071",
-      "family": "andi_cdf",
-      "license": "MIT",
-      "source": "cheminfo/netcdfjs",
-      "size_bytes": 2517393,
-      "sha256": "68e73597bf013ce31fac913d5a76b4a1e6079d76f53e2707df9fc4e1271ea401",
-      "rust_ok": true,
-      "panicked": false,
-      "n_channels": 1,
-      "n_fractions": 0,
-      "n_events": 0,
-      "peak_count": 32,
-      "pda_shapes": [],
-      "rust_error": null,
-      "parity_ok": true,
-      "parity_detail": "ANDI-MS (ASTM E1948) n=6401, y_sum_rel_diff=0.00e+00"
-    },
-    {
       "id": "cdf_cheminfo_agilent_gcms_tic",
       "family": "andi_cdf",
+      "provenance_kind": "instrument",
       "license": "MIT",
       "source": "cheminfo/netcdf-gcms",
       "size_bytes": 18408,
@@ -496,17 +636,23 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 1,
+      "channel_kinds": [
+        "UvAbsorbance { wavelength_nm: 254.0 }"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": 118,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 1,
       "parity_ok": true,
       "parity_detail": "ANDI-Chrom (ASTM E1947) n=1645, y_sum_rel_diff=0.00e+00"
     },
     {
       "id": "cdf_cheminfo_agilent_gcms",
       "family": "andi_cdf",
+      "provenance_kind": "instrument",
       "license": "MIT",
       "source": "cheminfo/netcdf-gcms",
       "size_bytes": 2517393,
@@ -514,17 +660,23 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 1,
+      "channel_kinds": [
+        "Tic"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": 32,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 1,
       "parity_ok": true,
       "parity_detail": "ANDI-MS (ASTM E1948) n=6401, y_sum_rel_diff=0.00e+00"
     },
     {
       "id": "cdf_cheminfo_advion_gcms",
       "family": "andi_cdf",
+      "provenance_kind": "instrument",
       "license": "MIT",
       "source": "cheminfo/netcdf-gcms",
       "size_bytes": 3016956,
@@ -532,17 +684,23 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 1,
+      "channel_kinds": [
+        "Tic"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": 5,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 1,
       "parity_ok": true,
       "parity_detail": "ANDI-MS (ASTM E1948) n=41, y_sum_rel_diff=0.00e+00"
     },
     {
       "id": "cdf_cheminfo_bruker_gcms",
       "family": "andi_cdf",
+      "provenance_kind": "instrument",
       "license": "MIT",
       "source": "cheminfo/netcdf-gcms",
       "size_bytes": 14564080,
@@ -550,17 +708,23 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 1,
+      "channel_kinds": [
+        "Tic"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": 50,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 1,
       "parity_ok": true,
       "parity_detail": "ANDI-MS (ASTM E1948) n=4513, y_sum_rel_diff=0.00e+00"
     },
     {
       "id": "cdf_cheminfo_finnigan_gcms",
       "family": "andi_cdf",
+      "provenance_kind": "instrument",
       "license": "MIT",
       "source": "cheminfo/netcdf-gcms",
       "size_bytes": 17247536,
@@ -568,17 +732,23 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 1,
+      "channel_kinds": [
+        "Tic"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": 373,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 1,
       "parity_ok": true,
       "parity_detail": "ANDI-MS (ASTM E1948) n=11832, y_sum_rel_diff=0.00e+00"
     },
     {
       "id": "cdf_cheminfo_shimadzu_gcms",
       "family": "andi_cdf",
+      "provenance_kind": "instrument",
       "license": "MIT",
       "source": "cheminfo/netcdf-gcms",
       "size_bytes": 21731156,
@@ -586,17 +756,23 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 1,
+      "channel_kinds": [
+        "Tic"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": 1,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 1,
       "parity_ok": true,
       "parity_detail": "ANDI-MS (ASTM E1948) n=3820, y_sum_rel_diff=0.00e+00"
     },
     {
       "id": "cdf_zenodo_2dlc_std",
       "family": "andi_cdf",
+      "provenance_kind": "instrument",
       "license": "CC-BY-4.0",
       "source": "Zenodo:18254686",
       "size_bytes": 11871288,
@@ -604,17 +780,23 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 1,
+      "channel_kinds": [
+        "Tic"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": 427,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 1,
       "parity_ok": true,
       "parity_detail": "ANDI-MS (ASTM E1948) n=4662, y_sum_rel_diff=0.00e+00"
     },
     {
       "id": "cdf_zenodo_gcms_dairy",
       "family": "andi_cdf",
+      "provenance_kind": "instrument",
       "license": "CC0-1.0",
       "source": "Zenodo:7729413",
       "size_bytes": 8772732,
@@ -622,17 +804,23 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 1,
+      "channel_kinds": [
+        "Tic"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": 48,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 1,
       "parity_ok": true,
       "parity_detail": "ANDI-MS (ASTM E1948) n=4080, y_sum_rel_diff=0.00e+00"
     },
     {
       "id": "asm_openlab_luxo_hplc",
       "family": "allotrope_asm",
+      "provenance_kind": "instrument",
       "license": "MIT",
       "source": "Benchling-Open-Source/allotropy",
       "size_bytes": 755506,
@@ -640,17 +828,52 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 30,
+      "channel_kinds": [
+        "UvAbsorbance { wavelength_nm: 210.0 }",
+        "UvAbsorbance { wavelength_nm: 210.0 }",
+        "UvAbsorbance { wavelength_nm: 210.0 }",
+        "UvAbsorbance { wavelength_nm: 210.0 }",
+        "UvAbsorbance { wavelength_nm: 228.0 }",
+        "PressureMpa",
+        "UvAbsorbance { wavelength_nm: 228.0 }",
+        "PressureMpa",
+        "PressureMpa",
+        "UvAbsorbance { wavelength_nm: 228.0 }",
+        "UvAbsorbance { wavelength_nm: 228.0 }",
+        "PressureMpa",
+        "UvAbsorbance { wavelength_nm: 210.0 }",
+        "UvAbsorbance { wavelength_nm: 210.0 }",
+        "PressureMpa",
+        "UvAbsorbance { wavelength_nm: 210.0 }",
+        "PressureMpa",
+        "PressureMpa",
+        "PressureMpa",
+        "UvAbsorbance { wavelength_nm: 210.0 }",
+        "UvAbsorbance { wavelength_nm: 228.0 }",
+        "UvAbsorbance { wavelength_nm: 228.0 }",
+        "UvAbsorbance { wavelength_nm: 228.0 }",
+        "UvAbsorbance { wavelength_nm: 210.0 }",
+        "UvAbsorbance { wavelength_nm: 228.0 }",
+        "UvAbsorbance { wavelength_nm: 228.0 }",
+        "PressureMpa",
+        "UvAbsorbance { wavelength_nm: 228.0 }",
+        "UvAbsorbance { wavelength_nm: 210.0 }",
+        "PressureMpa"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": null,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 30,
       "parity_ok": true,
-      "parity_detail": "cubes=30/30"
+      "parity_detail": "cubes=30/30, max_y_sum_rel_diff=0.00e+00"
     },
     {
       "id": "asm_openlab_sirius",
       "family": "allotrope_asm",
+      "provenance_kind": "instrument",
       "license": "MIT",
       "source": "Benchling-Open-Source/allotropy",
       "size_bytes": 144878,
@@ -658,17 +881,28 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 6,
+      "channel_kinds": [
+        "UvAbsorbance { wavelength_nm: 210.0 }",
+        "UvAbsorbance { wavelength_nm: 210.0 }",
+        "UvAbsorbance { wavelength_nm: 228.0 }",
+        "PressureMpa",
+        "PressureMpa",
+        "UvAbsorbance { wavelength_nm: 228.0 }"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": null,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 6,
       "parity_ok": true,
-      "parity_detail": "cubes=6/6"
+      "parity_detail": "cubes=6/6, max_y_sum_rel_diff=0.00e+00"
     },
     {
       "id": "asm_openlab_sirius_control",
       "family": "allotrope_asm",
+      "provenance_kind": "instrument",
       "license": "MIT",
       "source": "Benchling-Open-Source/allotropy",
       "size_bytes": 144870,
@@ -676,17 +910,28 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 6,
+      "channel_kinds": [
+        "UvAbsorbance { wavelength_nm: 210.0 }",
+        "UvAbsorbance { wavelength_nm: 210.0 }",
+        "UvAbsorbance { wavelength_nm: 228.0 }",
+        "PressureMpa",
+        "PressureMpa",
+        "UvAbsorbance { wavelength_nm: 228.0 }"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": null,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 6,
       "parity_ok": true,
-      "parity_detail": "cubes=6/6"
+      "parity_detail": "cubes=6/6, max_y_sum_rel_diff=0.00e+00"
     },
     {
       "id": "asm_openlab_sirius_gpc",
       "family": "allotrope_asm",
+      "provenance_kind": "instrument",
       "license": "MIT",
       "source": "Benchling-Open-Source/allotropy",
       "size_bytes": 159180,
@@ -694,17 +939,28 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 6,
+      "channel_kinds": [
+        "UvAbsorbance { wavelength_nm: 210.0 }",
+        "UvAbsorbance { wavelength_nm: 210.0 }",
+        "UvAbsorbance { wavelength_nm: 228.0 }",
+        "PressureMpa",
+        "PressureMpa",
+        "UvAbsorbance { wavelength_nm: 228.0 }"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": null,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 6,
       "parity_ok": true,
-      "parity_detail": "cubes=6/6"
+      "parity_detail": "cubes=6/6, max_y_sum_rel_diff=0.00e+00"
     },
     {
       "id": "asm_openlab_sirius_single_inj",
       "family": "allotrope_asm",
+      "provenance_kind": "instrument",
       "license": "MIT",
       "source": "Benchling-Open-Source/allotropy",
       "size_bytes": 79791,
@@ -712,17 +968,25 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 3,
+      "channel_kinds": [
+        "UvAbsorbance { wavelength_nm: 210.0 }",
+        "PressureMpa",
+        "UvAbsorbance { wavelength_nm: 228.0 }"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": null,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 3,
       "parity_ok": true,
-      "parity_detail": "cubes=3/3"
+      "parity_detail": "cubes=3/3, max_y_sum_rel_diff=0.00e+00"
     },
     {
       "id": "fplc_zip_01_full_run",
       "family": "fplc_zip",
+      "provenance_kind": "instrument",
       "license": "MIT",
       "source": "Benchling-Open-Source/allotropy (git blob)",
       "size_bytes": 289352,
@@ -730,17 +994,47 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 25,
+      "channel_kinds": [
+        "UvAbsorbance { wavelength_nm: 280.0 }",
+        "UvAbsorbance { wavelength_nm: 260.0 }",
+        "UvAbsorbance { wavelength_nm: 280.0 }",
+        "ConductivityMsCm",
+        "ConductivityMsCm",
+        "PercentBufferB",
+        "Ph",
+        "FlowRateMlMin",
+        "FlowRateMlMin",
+        "PressureMpa",
+        "ConductivityMsCm",
+        "FlowRateMlMin",
+        "FlowRateMlMin",
+        "PressureMpa",
+        "PressureMpa",
+        "PressureMpa",
+        "PressureMpa",
+        "Other { label: \"Conc Q1\" }",
+        "Other { label: \"Conc Q2\" }",
+        "Other { label: \"Conc Q3\" }",
+        "Other { label: \"Conc Q4\" }",
+        "Other { label: \"Frac temp\" }",
+        "UvAbsorbance { wavelength_nm: 280.0 }",
+        "FlowRateMlMin",
+        "FlowRateMlMin"
+      ],
       "n_fractions": 8,
       "n_events": 204,
       "peak_count": null,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 25,
       "parity_ok": true,
-      "parity_detail": "curves=25/25, curve0_y_sum_rel_diff=0.00e+00"
+      "parity_detail": "curves=25/25 (1 XMLs), max_y_sum_rel_diff=0.00e+00"
     },
     {
       "id": "fplc_zip_02_empty_curve",
       "family": "fplc_zip",
+      "provenance_kind": "open_synthetic_fixture",
       "license": "MIT",
       "source": "Benchling-Open-Source/allotropy (git blob)",
       "size_bytes": 8253,
@@ -748,35 +1042,60 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 5,
+      "channel_kinds": [
+        "UvAbsorbance { wavelength_nm: 280.0 }",
+        "ConductivityMsCm",
+        "Ph",
+        "PressureMpa",
+        "ConductivityMsCm"
+      ],
       "n_fractions": 0,
       "n_events": 1,
       "peak_count": 19,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 5,
       "parity_ok": true,
-      "parity_detail": "curves=5/5, curve0_y_sum_rel_diff=0.00e+00"
+      "parity_detail": "curves=5/5 (1 XMLs), max_y_sum_rel_diff=0.00e+00"
     },
     {
       "id": "fplc_zip_03_multi_chrom",
       "family": "fplc_zip",
+      "provenance_kind": "open_synthetic_fixture",
       "license": "MIT",
       "source": "Benchling-Open-Source/allotropy (git blob)",
       "size_bytes": 17907,
       "sha256": "16742506c00c171f4bf944e57fa15c4c4aa059439685a8aed22840ee9b8c4cea",
       "rust_ok": true,
       "panicked": false,
-      "n_channels": 5,
+      "n_channels": 10,
+      "channel_kinds": [
+        "UvAbsorbance { wavelength_nm: 280.0 }",
+        "ConductivityMsCm",
+        "Ph",
+        "PressureMpa",
+        "ConductivityMsCm",
+        "UvAbsorbance { wavelength_nm: 280.0 }",
+        "ConductivityMsCm",
+        "Ph",
+        "PressureMpa",
+        "ConductivityMsCm"
+      ],
       "n_fractions": 0,
-      "n_events": 1,
+      "n_events": 2,
       "peak_count": 19,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 10,
       "parity_ok": true,
-      "parity_detail": "curves=5/5, curve0_y_sum_rel_diff=0.00e+00"
+      "parity_detail": "curves=10/10 (2 XMLs), max_y_sum_rel_diff=0.00e+00"
     },
     {
       "id": "fplc_zip_04_multi_sample",
       "family": "fplc_zip",
+      "provenance_kind": "open_synthetic_fixture",
       "license": "MIT",
       "source": "Benchling-Open-Source/allotropy (git blob)",
       "size_bytes": 9105,
@@ -784,17 +1103,27 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 5,
+      "channel_kinds": [
+        "UvAbsorbance { wavelength_nm: 280.0 }",
+        "ConductivityMsCm",
+        "Ph",
+        "PressureMpa",
+        "ConductivityMsCm"
+      ],
       "n_fractions": 0,
       "n_events": 1,
       "peak_count": 19,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 5,
       "parity_ok": true,
-      "parity_detail": "curves=5/5, curve0_y_sum_rel_diff=0.00e+00"
+      "parity_detail": "curves=5/5 (1 XMLs), max_y_sum_rel_diff=0.00e+00"
     },
     {
       "id": "fplc_zip_05_single_uv",
       "family": "fplc_zip",
+      "provenance_kind": "open_synthetic_fixture",
       "license": "MIT",
       "source": "Benchling-Open-Source/allotropy (git blob)",
       "size_bytes": 9040,
@@ -802,17 +1131,27 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 5,
+      "channel_kinds": [
+        "UvAbsorbance { wavelength_nm: 280.0 }",
+        "ConductivityMsCm",
+        "Ph",
+        "PressureMpa",
+        "ConductivityMsCm"
+      ],
       "n_fractions": 0,
       "n_events": 1,
       "peak_count": 19,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 5,
       "parity_ok": true,
-      "parity_detail": "curves=5/5, curve0_y_sum_rel_diff=0.00e+00"
+      "parity_detail": "curves=5/5 (1 XMLs), max_y_sum_rel_diff=0.00e+00"
     },
     {
       "id": "csv_zenodo_hplc_microalgae_whole",
       "family": "tabular_csv",
+      "provenance_kind": "instrument",
       "license": "CC-BY-4.0",
       "source": "Zenodo:10941441",
       "size_bytes": 550089,
@@ -820,17 +1159,23 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 1,
+      "channel_kinds": [
+        "UvAbsorbance { wavelength_nm: 280.0 }"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": 22,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 1,
       "parity_ok": true,
-      "parity_detail": "enc=utf-8, ch=1, fr=0, ev=0"
+      "parity_detail": "standard_header, enc=utf-8, ch=1/1, fr=0, ev=0, max_y_sum_rel_diff=0.00e+00"
     },
     {
       "id": "csv_zenodo_hplc_microalgae_broken",
       "family": "tabular_csv",
+      "provenance_kind": "instrument",
       "license": "CC-BY-4.0",
       "source": "Zenodo:10941441",
       "size_bytes": 728149,
@@ -838,17 +1183,23 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 1,
+      "channel_kinds": [
+        "UvAbsorbance { wavelength_nm: 280.0 }"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": 30,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 1,
       "parity_ok": true,
-      "parity_detail": "enc=utf-8, ch=1, fr=0, ev=0"
+      "parity_detail": "standard_header, enc=utf-8, ch=1/1, fr=0, ev=0, max_y_sum_rel_diff=0.00e+00"
     },
     {
       "id": "csv_zenodo_sec_silicone_s35",
       "family": "tabular_csv",
+      "provenance_kind": "instrument",
       "license": "CC0-1.0",
       "source": "Zenodo:10511437",
       "size_bytes": 483235,
@@ -856,17 +1207,23 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 1,
+      "channel_kinds": [
+        "UvAbsorbance { wavelength_nm: 280.0 }"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": 21,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 1,
       "parity_ok": true,
-      "parity_detail": "enc=utf-8, ch=1, fr=0, ev=0"
+      "parity_detail": "headerless, enc=utf-8, ch=1/1, fr=0, ev=0, max_y_sum_rel_diff=3.63e-15"
     },
     {
       "id": "csv_zenodo_sec_silicone_s31",
       "family": "tabular_csv",
+      "provenance_kind": "instrument",
       "license": "CC0-1.0",
       "source": "Zenodo:10511437",
       "size_bytes": 232679,
@@ -874,35 +1231,52 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 1,
+      "channel_kinds": [
+        "UvAbsorbance { wavelength_nm: 280.0 }"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": 12,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 1,
       "parity_ok": true,
-      "parity_detail": "enc=utf-8, ch=1, fr=0, ev=0"
+      "parity_detail": "headerless, enc=utf-8, ch=1/1, fr=0, ev=0, max_y_sum_rel_diff=5.37e-15"
     },
     {
       "id": "csv_zenodo_sec_ppr_a280_a260",
       "family": "tabular_csv",
+      "provenance_kind": "instrument",
       "license": "CC-BY-4.0",
       "source": "Zenodo:11323228",
       "size_bytes": 482967,
       "sha256": "a7dd72dd968161d7330314d538e877b2f8a365f83f62726cc677b15efc553da6",
       "rust_ok": true,
       "panicked": false,
-      "n_channels": 3,
+      "n_channels": 6,
+      "channel_kinds": [
+        "Other { label: \"volume\" }",
+        "UvAbsorbance { wavelength_nm: 280.0 }",
+        "UvAbsorbance { wavelength_nm: 260.0 }",
+        "Other { label: \"volume\" }",
+        "UvAbsorbance { wavelength_nm: 280.0 }",
+        "UvAbsorbance { wavelength_nm: 260.0 }"
+      ],
       "n_fractions": 0,
-      "n_events": 0,
-      "peak_count": null,
+      "n_events": 1,
+      "peak_count": 3,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 6,
       "parity_ok": true,
-      "parity_detail": "enc=utf-8, ch=3, fr=0, ev=0"
+      "parity_detail": "stacked_tidy_split, enc=utf-8, ch=6/6, fr=0, ev=1, max_y_sum_rel_diff=4.27e-15"
     },
     {
       "id": "csv_zenodo_fplc_sec_fossp17_binder1",
       "family": "tabular_csv",
+      "provenance_kind": "instrument",
       "license": "CC-BY-4.0",
       "source": "Zenodo:24141892",
       "size_bytes": 1661430,
@@ -910,17 +1284,26 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 4,
+      "channel_kinds": [
+        "UvAbsorbance { wavelength_nm: 280.0 }",
+        "ConductivityMsCm",
+        "PercentBufferB",
+        "UvAbsorbance { wavelength_nm: 280.0 }"
+      ],
       "n_fractions": 41,
       "n_events": 5,
       "peak_count": 2,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 4,
       "parity_ok": true,
-      "parity_detail": "enc=utf-16, ch=4, fr=41, ev=5"
+      "parity_detail": "ragged_fplc_3row, enc=utf-16-le, ch=4/4, fr=41, ev=5, max_y_sum_rel_diff=3.63e-15"
     },
     {
       "id": "csv_zenodo_fplc_sec_fossp17_alone",
       "family": "tabular_csv",
+      "provenance_kind": "instrument",
       "license": "CC-BY-4.0",
       "source": "Zenodo:24141892",
       "size_bytes": 1648964,
@@ -928,17 +1311,26 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 4,
+      "channel_kinds": [
+        "UvAbsorbance { wavelength_nm: 280.0 }",
+        "ConductivityMsCm",
+        "PercentBufferB",
+        "UvAbsorbance { wavelength_nm: 280.0 }"
+      ],
       "n_fractions": 41,
       "n_events": 5,
       "peak_count": 3,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 4,
       "parity_ok": true,
-      "parity_detail": "enc=utf-16, ch=4, fr=41, ev=5"
+      "parity_detail": "ragged_fplc_3row, enc=utf-16-le, ch=4/4, fr=41, ev=5, max_y_sum_rel_diff=4.53e-15"
     },
     {
       "id": "csv_zenodo_hplc_dad_210nm",
       "family": "tabular_csv",
+      "provenance_kind": "instrument",
       "license": "CC-BY-4.0",
       "source": "Zenodo:14741873",
       "size_bytes": 177196,
@@ -946,17 +1338,23 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 1,
+      "channel_kinds": [
+        "UvAbsorbance { wavelength_nm: 280.0 }"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": 44,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 1,
       "parity_ok": true,
-      "parity_detail": "enc=utf-8, ch=1, fr=0, ev=0"
+      "parity_detail": "hash_header, enc=utf-8, ch=1/1, fr=0, ev=0, max_y_sum_rel_diff=1.79e-16"
     },
     {
       "id": "csv_zenodo_hplc_dad_278nm",
       "family": "tabular_csv",
+      "provenance_kind": "instrument",
       "license": "CC-BY-4.0",
       "source": "Zenodo:14741873",
       "size_bytes": 181320,
@@ -964,17 +1362,23 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 1,
+      "channel_kinds": [
+        "UvAbsorbance { wavelength_nm: 280.0 }"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": 30,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 1,
       "parity_ok": true,
-      "parity_detail": "enc=utf-8, ch=1, fr=0, ev=0"
+      "parity_detail": "hash_header, enc=utf-8, ch=1/1, fr=0, ev=0, max_y_sum_rel_diff=0.00e+00"
     },
     {
       "id": "csv_mit_sec_sample",
       "family": "tabular_csv",
+      "provenance_kind": "open_synthetic_fixture",
       "license": "MIT",
       "source": "rayliulhr/sec-chromatogram-tools",
       "size_bytes": 260790,
@@ -982,17 +1386,25 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 3,
+      "channel_kinds": [
+        "UvAbsorbance { wavelength_nm: 280.0 }",
+        "UvAbsorbance { wavelength_nm: 260.0 }",
+        "ConductivityMsCm"
+      ],
       "n_fractions": 31,
       "n_events": 1,
       "peak_count": 6,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 3,
       "parity_ok": true,
-      "parity_detail": "enc=utf-16, ch=3, fr=31, ev=1"
+      "parity_detail": "ragged_fplc_3row, enc=utf-16-le, ch=3/3, fr=31, ev=1, max_y_sum_rel_diff=2.84e-15"
     },
     {
       "id": "csv_mit_hplc_inj01",
       "family": "tabular_csv",
+      "provenance_kind": "open_synthetic_fixture",
       "license": "MIT",
       "source": "rayliulhr/hplc-peak-integration",
       "size_bytes": 99663,
@@ -1000,17 +1412,23 @@
       "rust_ok": true,
       "panicked": false,
       "n_channels": 1,
+      "channel_kinds": [
+        "UvAbsorbance { wavelength_nm: 280.0 }"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": 2,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": null,
+      "compared": 1,
       "parity_ok": true,
-      "parity_detail": "enc=utf-8, ch=1, fr=0, ev=0"
+      "parity_detail": "standard_header, enc=utf-8, ch=1/1, fr=0, ev=0, max_y_sum_rel_diff=6.48e-15"
     },
     {
       "id": "edge_non_chrom_netcdf_madis",
       "family": "edge_negative",
+      "provenance_kind": "edge_negative",
       "license": "MIT",
       "source": "cheminfo/netcdf-gcms",
       "size_bytes": 266032,
@@ -1018,17 +1436,21 @@
       "rust_ok": false,
       "panicked": false,
       "n_channels": 0,
+      "channel_kinds": [],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": null,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": "missing required chromatographic series: NetCDF-3 file contains neither ANDI-Chrom 'ordinate_values' nor ANDI-MS 'scan_acquisition_time'/'total_intensity'",
+      "compared": 0,
       "parity_ok": true,
-      "parity_detail": "non-chromatography input rejected cleanly"
+      "parity_detail": "non-chromatography input rejected cleanly (0 panics)"
     },
     {
       "id": "edge_non_chrom_netcdf_ichthyop",
       "family": "edge_negative",
+      "provenance_kind": "edge_negative",
       "license": "MIT",
       "source": "cheminfo/netcdfjs",
       "size_bytes": 806000,
@@ -1036,17 +1458,21 @@
       "rust_ok": false,
       "panicked": false,
       "n_channels": 0,
+      "channel_kinds": [],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": null,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": "missing required chromatographic series: NetCDF-3 file contains neither ANDI-Chrom 'ordinate_values' nor ANDI-MS 'scan_acquisition_time'/'total_intensity'",
+      "compared": 0,
       "parity_ok": true,
-      "parity_detail": "non-chromatography input rejected cleanly"
+      "parity_detail": "non-chromatography input rejected cleanly (0 panics)"
     },
     {
       "id": "edge_non_chrom_zip_absq",
       "family": "edge_negative",
+      "provenance_kind": "edge_negative",
       "license": "MIT",
       "source": "Benchling-Open-Source/allotropy",
       "size_bytes": 1457,
@@ -1054,17 +1480,21 @@
       "rust_ok": false,
       "panicked": false,
       "n_channels": 0,
+      "channel_kinds": [],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": null,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": "invalid archive structure: purification ZIP missing Chrom.1.Xml manifest",
+      "compared": 0,
       "parity_ok": true,
-      "parity_detail": "non-chromatography input rejected cleanly"
+      "parity_detail": "non-chromatography input rejected cleanly (0 panics)"
     },
     {
       "id": "edge_non_chrom_asm_plate",
       "family": "edge_negative",
+      "provenance_kind": "edge_negative",
       "license": "MIT",
       "source": "Benchling-Open-Source/allotropy",
       "size_bytes": 551907,
@@ -1072,17 +1502,21 @@
       "rust_ok": false,
       "panicked": false,
       "n_channels": 0,
+      "channel_kinds": [],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": null,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": "missing required chromatographic series: ASM JSON missing 'chromatogram data cube'",
+      "compared": 0,
       "parity_ok": true,
-      "parity_detail": "non-chromatography input rejected cleanly"
+      "parity_detail": "non-chromatography input rejected cleanly (0 panics)"
     },
     {
       "id": "edge_real_ole2_cfb",
       "family": "edge_negative",
+      "provenance_kind": "edge_negative",
       "license": "BSD-2-Clause",
       "source": "decalage2/olefile",
       "size_bytes": 22016,
@@ -1090,11 +1524,14 @@
       "rust_ok": false,
       "panicked": false,
       "n_channels": 0,
+      "channel_kinds": [],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": null,
       "pda_shapes": [],
+      "pda_intensity_units": [],
       "rust_error": "missing required chromatographic series: legacy .res CFB archive contained no curve streams",
+      "compared": 5,
       "parity_ok": true,
       "parity_detail": "OLE2 CFB streams=5/5, rejected cleanly"
     }
@@ -1229,6 +1666,8 @@
   "real_trace_dsp_oracle": [
     {
       "id": "cdf_cheminfo_agilent_hplc",
+      "channel_id": "andi_detector",
+      "channel_name": "ANDI Detector (mAU)",
       "n_points": 4651,
       "x_unit": "Seconds",
       "y_unit": "mAU",
@@ -1242,6 +1681,8 @@
     },
     {
       "id": "csv_zenodo_hplc_dad_210nm",
+      "channel_id": "y_response_units",
+      "channel_name": "Y(Response Units)",
       "n_points": 6000,
       "x_unit": "Minutes",
       "y_unit": "AU",
@@ -1255,6 +1696,8 @@
     },
     {
       "id": "csv_zenodo_fplc_sec_fossp17_binder1",
+      "channel_id": "uv_1_280",
+      "channel_name": "UV 1_280",
       "n_points": 4863,
       "x_unit": "Milliliters",
       "y_unit": "mAU",
@@ -1268,6 +1711,8 @@
     },
     {
       "id": "fplc_zip_05_single_uv",
+      "channel_id": "uv",
+      "channel_name": "UV",
       "n_points": 100,
       "x_unit": "Milliliters",
       "y_unit": "mAU",
@@ -1281,14 +1726,16 @@
     },
     {
       "id": "mzml_zenodo_microalgae_lcms",
-      "n_points": 3424,
+      "channel_id": "TIC",
+      "channel_name": "TIC",
+      "n_points": 1173,
       "x_unit": "Minutes",
-      "y_unit": "AU",
-      "peak_count": 21,
-      "arpls_rmse_vs_pybaselines": 9.689322093433217,
-      "arpls_nrmse_pct": 0.00630444500625072,
-      "top_peak_rt": 0.27000001072883606,
-      "top_peak_area_rust": 32045.109999413617,
+      "y_unit": "counts",
+      "peak_count": 95,
+      "arpls_rmse_vs_pybaselines": 586824.6450649636,
+      "arpls_nrmse_pct": 0.022833984524834944,
+      "top_peak_rt": 0.56899094581604,
+      "top_peak_area_rust": 23506943.117057405,
       "top_peak_area_rel_diff_vs_scipy": 0.0,
       "pda_homogeneity": {
         "apex_time_min": 2.04,
@@ -1300,9 +1747,9 @@
         "mean_similarity": 0.4008718466395193,
         "min_similarity": -0.05708945506722231,
         "permanent_caveat": "Permanent caveat: PDA chromophore similarity cannot distinguish co-eluting isomers or impurities that share an identical UV-Vis chromophore.",
-        "saturation_guard_triggered": true,
+        "saturation_guard_triggered": false,
         "warnings": [
-          "Beer-Lambert saturation guard triggered: peak max absorbance = 78925.00 AU (> 1.2 AU nonlinear regime); spectral flattening can create false heterogeneity or mask co-elution. Dilute and re-inject.",
+          "Note: PDA intensity is reported in 'number of detector counts' rather than absorbance units (AU); Beer-Lambert > 1.2 AU optical saturation guard does not apply to raw detector counts.",
           "Co-eluting chromophore suspected: minimum spectral similarity = -0.0571 (max spectral angle = 93.27 deg)."
         ],
         "window_end_min": 2.5,

@@ -160,6 +160,7 @@ pub fn parse_tabular_chromatogram(
         .collect();
 
     let mut y_cols: Vec<usize> = Vec::new();
+    let mut cat_cols: Vec<usize> = Vec::new();
     for i in 0..headers.len() {
         if i == x_col || Some(i) == frac_col || index_cols.contains(&i) {
             continue;
@@ -183,8 +184,9 @@ pub fn parse_tabular_chromatogram(
                 }
             }
         }
-        // Skip purely categorical text columns cleanly; keep numeric columns (and columns with NaN/Inf so they get rejected)
+        // Track purely categorical text columns for stacked tidy CSV group splitting
         if saw_non_special_alpha && !saw_numeric && !saw_special_nonfinite {
+            cat_cols.push(i);
             continue;
         }
         y_cols.push(i);
@@ -199,6 +201,11 @@ pub fn parse_tabular_chromatogram(
     let mut x_vals: Vec<f64> = Vec::with_capacity(data_lines.len());
     let mut y_series: Vec<Vec<f64>> = vec![Vec::with_capacity(data_lines.len()); y_cols.len()];
     let mut frac_labels: Vec<(f64, String)> = Vec::new();
+    let mut row_cat_keys: Vec<String> = if cat_cols.is_empty() {
+        Vec::new()
+    } else {
+        Vec::with_capacity(data_lines.len())
+    };
 
     for (row_idx, line) in data_lines.iter().enumerate() {
         let cols = split_row_quoted(line.trim(), delim);
@@ -213,6 +220,15 @@ pub fn parse_tabular_chromatogram(
             let cell = cols.get(ci).map(String::as_str).unwrap_or("").trim();
             let yv = parse_tabular_f64_strict(cell, allow_euro_comma, &headers[ci], row_idx)?;
             y_series[slot].push(yv);
+        }
+
+        if !cat_cols.is_empty() {
+            let key = cat_cols
+                .iter()
+                .map(|&ci| cols.get(ci).map(String::as_str).unwrap_or("").trim())
+                .collect::<Vec<_>>()
+                .join("/");
+            row_cat_keys.push(key);
         }
 
         if let Some(fc) = frac_col
@@ -231,20 +247,103 @@ pub fn parse_tabular_chromatogram(
         ));
     }
 
-    let mut channels = Vec::with_capacity(y_cols.len());
-    for (slot, &ci) in y_cols.iter().enumerate() {
-        let h = &headers[ci];
-        let (kind, y_unit) = infer_column_kind_and_unit(h);
-        channels.push(ChromChannel {
-            id: unique_channel_id(h, slot, &channels),
-            name: h.clone(),
-            kind,
-            x_unit,
-            y_unit,
-            x: x_vals.clone(),
-            y: std::mem::take(&mut y_series[slot]),
-            pda: None,
-        });
+    // Detect stacked non-monotonic tidy CSV grouped by a categorical column
+    // (e.g. `rna = "noRNA"` followed by `rna = "RNA01"` where `x` resets back to 0).
+    let has_x_reset = x_vals.windows(2).any(|w| w[1] < w[0]);
+    let mut events: Vec<RunEvent> = Vec::new();
+    let mut channels = Vec::new();
+    let tv_x_ref: Vec<f64>;
+
+    if has_x_reset && !cat_cols.is_empty() {
+        let mut group_order: Vec<String> = Vec::new();
+        let mut group_indices: Vec<Vec<usize>> = Vec::new();
+        for (r_idx, key) in row_cat_keys.iter().enumerate() {
+            if let Some(pos) = group_order.iter().position(|k| k == key) {
+                group_indices[pos].push(r_idx);
+            } else {
+                group_order.push(key.clone());
+                group_indices.push(vec![r_idx]);
+            }
+        }
+        let all_groups_monotonic = group_order.len() >= 2
+            && group_indices.iter().all(|idxs| {
+                idxs.len() >= 2
+                    && idxs
+                        .windows(2)
+                        .all(|w| x_vals[w[1]] >= x_vals[w[0]])
+            });
+
+        if all_groups_monotonic {
+            let group_col_names: Vec<&str> = cat_cols.iter().map(|&ci| headers[ci].as_str()).collect();
+            events.push(RunEvent {
+                kind: RunEventKind::Custom("tidy_group_split".into()),
+                label: format!(
+                    "Split stacked tidy CSV by '{}' into {} monotonic runs: {}",
+                    group_col_names.join("+"),
+                    group_order.len(),
+                    group_order.join(", ")
+                ),
+                time_min: None,
+                volume_ml: None,
+            });
+            for (g_name, idxs) in group_order.iter().zip(group_indices.iter()) {
+                let gx: Vec<f64> = idxs.iter().map(|&ri| x_vals[ri]).collect();
+                for (slot, &ci) in y_cols.iter().enumerate() {
+                    let h = &headers[ci];
+                    let (kind, y_unit) = infer_column_kind_and_unit(h);
+                    let gy: Vec<f64> = idxs.iter().map(|&ri| y_series[slot][ri]).collect();
+                    let label_name = format!("{h} [{g_name}]");
+                    let id = unique_channel_id(
+                        &format!("{h}_{g_name}"),
+                        channels.len(),
+                        &channels,
+                    );
+                    channels.push(ChromChannel {
+                        id,
+                        name: label_name,
+                        kind,
+                        x_unit,
+                        y_unit,
+                        x: gx.clone(),
+                        y: gy,
+                        pda: None,
+                    });
+                }
+            }
+            tv_x_ref = group_indices[0].iter().map(|&ri| x_vals[ri]).collect();
+        } else {
+            for (slot, &ci) in y_cols.iter().enumerate() {
+                let h = &headers[ci];
+                let (kind, y_unit) = infer_column_kind_and_unit(h);
+                channels.push(ChromChannel {
+                    id: unique_channel_id(h, slot, &channels),
+                    name: h.clone(),
+                    kind,
+                    x_unit,
+                    y_unit,
+                    x: x_vals.clone(),
+                    y: std::mem::take(&mut y_series[slot]),
+                    pda: None,
+                });
+            }
+            tv_x_ref = x_vals;
+        }
+    } else {
+        for (slot, &ci) in y_cols.iter().enumerate() {
+            let h = &headers[ci];
+            let (kind, y_unit) = infer_column_kind_and_unit(h);
+            channels.push(ChromChannel {
+                id: unique_channel_id(h, slot, &channels),
+                name: h.clone(),
+                kind,
+                x_unit,
+                y_unit,
+                x: x_vals.clone(),
+                y: std::mem::take(&mut y_series[slot]),
+                pda: None,
+            });
+        }
+        tv_x_ref = x_vals;
     }
 
     // Build FractionMarks from contiguous identical fraction annotations
@@ -281,7 +380,7 @@ pub fn parse_tabular_chromatogram(
         i = j;
     }
 
-    let time_volume_map = build_tabular_tv_map(&channels, x_unit, &x_vals)?;
+    let time_volume_map = build_tabular_tv_map(&channels, x_unit, &tv_x_ref)?;
 
     let raw_sha256 = sha256_hex(bytes);
     let modality = if !fractions.is_empty()
@@ -303,7 +402,7 @@ pub fn parse_tabular_chromatogram(
         modality,
         channels,
         fractions,
-        events: Vec::new(),
+        events,
         time_volume_map,
         delay_config: DelayVolumeConfig::default(),
         column: ColumnMetadata::default(),
@@ -1187,6 +1286,37 @@ fn infer_column_kind_and_unit(header: &str) -> (ChannelKind, String) {
         (
             ChannelKind::UvAbsorbance {
                 wavelength_nm: 210.0,
+            },
+            unit.into(),
+        )
+    } else if !is_detector_or_pump_header(&lower)
+        && (lower.contains("volume")
+            || lower == "vol"
+            || lower.contains("time")
+            || lower == "ml"
+            || lower.ends_with("_ml")
+            || lower.contains("(ml)")
+            || lower == "min"
+            || lower.ends_with("_min")
+            || lower.contains("(min)")
+            || lower == "sec"
+            || lower.contains("seconds")
+            || lower.contains("retention")
+            || lower.contains("elution")
+            || lower == "cv")
+    {
+        let unit = if lower.contains("vol") || lower.contains("ml") {
+            "mL"
+        } else if lower.contains("sec") {
+            "s"
+        } else if lower == "cv" {
+            "CV"
+        } else {
+            "min"
+        };
+        (
+            ChannelKind::Other {
+                label: header.trim().to_string(),
             },
             unit.into(),
         )

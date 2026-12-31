@@ -85,12 +85,44 @@ fn pda_linear_gradient_baseline_no_false_heterogeneity_and_ragged_rejected() {
         retention_times_min: rt.clone(),
         wavelengths_nm: wl.clone(),
         absorbance_au: mat,
+        intensity_unit: "AU".into(),
     };
     let res = analyze_pda_homogeneity(&pda, 4.0, 6.0).unwrap();
     assert!(
         res.homogeneous_pass && res.min_similarity > 0.999,
         "linear gradient drift caused false heterogeneity: min_sim={}",
         res.min_similarity
+    );
+
+    // PDA matrix in raw detector counts (MS:1000131) with amplitude ~20,000 must NOT
+    // trigger the Beer-Lambert > 1.2 AU optical saturation guard, and must emit an info note.
+    let counts_mat: Vec<Vec<f64>> = pda
+        .absorbance_au
+        .iter()
+        .map(|row| row.iter().map(|&v| v * 25_000.0).collect())
+        .collect();
+    let pda_counts = PdaMatrixData {
+        retention_times_min: rt.clone(),
+        wavelengths_nm: wl.clone(),
+        absorbance_au: counts_mat,
+        intensity_unit: "number of detector counts".into(),
+    };
+    let counts_res = analyze_pda_homogeneity(&pda_counts, 4.0, 6.0).unwrap();
+    assert!(
+        !counts_res.saturation_guard_triggered,
+        "detector-counts PDA must NOT trigger Beer-Lambert > 1.2 AU guard"
+    );
+    assert!(
+        counts_res.homogeneous_pass,
+        "pure detector-counts PDA should pass homogeneity"
+    );
+    assert!(
+        counts_res
+            .warnings
+            .iter()
+            .any(|w| w.contains("number of detector counts")),
+        "missing informational unit note in warnings: {:?}",
+        counts_res.warnings
     );
 
     // Ragged row must return Err instead of panicking
@@ -153,6 +185,32 @@ fn chiral_racemate_rt_mismatch_refuses_certification_and_seconds_supported() {
         .unwrap();
     assert!(!bad.certified, "mismatched racemate RTs must refuse certification");
     assert!(bad.warnings.iter().any(|w| w.contains("mismatch")));
+
+    // Solvent-front / large impurity peak at RT=4.8 min must NOT corrupt perp_drop_ee_percent
+    // when paired racemate anchors enantiomers at 7.0 & 9.0 min!
+    let mut sam_with_solvent = make_run("sam-solv", 7.0, 9.0, 0.9, 0.1, AxisUnit::Minutes);
+    let sx = sam_with_solvent.channels[0].x.clone();
+    for (i, &t) in sx.iter().enumerate() {
+        sam_with_solvent.channels[0].y[i] += 2.5 * (-0.5 * ((t - 4.8) / 0.12).powi(2)).exp();
+    }
+    let res_solv = analyze_chiral_ee(
+        &sam_with_solvent,
+        Some(&rac),
+        MethodConvention::Usp621Harmonized,
+        true,
+    )
+    .unwrap();
+    assert!(res_solv.certified);
+    assert!(
+        (res_solv.ee_percent - 80.0).abs() < 1.0,
+        "ee_percent corrupted by solvent front: {}",
+        res_solv.ee_percent
+    );
+    assert!(
+        (res_solv.perp_drop_ee_percent - 80.0).abs() < 1.0,
+        "perp_drop_ee_percent compared against solvent front instead of racemate RTs: {}",
+        res_solv.perp_drop_ee_percent
+    );
 }
 
 #[test]
