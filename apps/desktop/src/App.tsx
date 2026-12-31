@@ -18,7 +18,7 @@ import {
   setRunMetadata,
   undo,
 } from "./ipc/client";
-import type { Modality } from "@chromsmith/ui";
+import type { Modality, SecOverlayConfig } from "@chromsmith/ui";
 import { PurificationView } from "./components/PurificationView";
 import { ChiralHplcView } from "./components/ChiralHplcView";
 import { SecBatchView } from "./components/SecBatchView";
@@ -35,6 +35,14 @@ export const App: React.FC = () => {
   const [darkMode, setDarkMode] = useState(false);
   const [strictOffline, setStrictOffline] = useState(true);
   const [aiOpen, setAiOpen] = useState(true);
+  const [autoTangentSkim, setAutoTangentSkim] = useState(true);
+  const [secConfig, setSecConfig] = useState<SecOverlayConfig>({
+    hmw_window: [5.5, 7.3],
+    monomer_window: [7.3, 9.2],
+    lmw_window: [9.2, 11.2],
+    excipient_mask_window: [11.2, 14.0],
+    recovery_alert_threshold_pct: 90.0,
+  });
   const [leftWidth, setLeftWidth] = useState(258);
   const [rightWidth, setRightWidth] = useState(318);
   const [fileAlert, setFileAlert] = useState<string | null>(null);
@@ -141,9 +149,16 @@ export const App: React.FC = () => {
   }, []);
 
   const handleExportPdf = useCallback(async () => {
+    if (tab === "pda") {
+      setFileAlert("Vector PDF 1.4 export is available for Purification, Chiral HPLC, and Biologics SEC tabs.");
+      return;
+    }
     const kind = tab === "chiral" ? "chiral" : tab === "sec" ? "sec" : "purification";
     try {
-      const saved = await exportFigureDialog(kind, "pdf");
+      const saved = await exportFigureDialog(kind, "pdf", {
+        autoTangentSkim: tab === "chiral" ? autoTangentSkim : undefined,
+        secConfig: tab === "sec" ? secConfig : undefined,
+      });
       if (saved) {
         setFileAlert(null);
         setStatusNotice(`Exported PDF: ${saved}`);
@@ -151,7 +166,7 @@ export const App: React.FC = () => {
     } catch (err) {
       setFileAlert(err instanceof Error ? err.message : String(err));
     }
-  }, [tab]);
+  }, [tab, autoTangentSkim, secConfig]);
 
   const handleUndo = useCallback(async () => {
     const snap = await undo();
@@ -271,8 +286,12 @@ export const App: React.FC = () => {
           <button
             type="button"
             className="btn btn-sm"
-            title="Export Vector PDF 1.4"
-            disabled={!snapshot?.activeRun}
+            title={
+              tab === "pda"
+                ? "Vector PDF export supports Purification, Chiral HPLC, and Biologics SEC"
+                : "Export Vector PDF 1.4"
+            }
+            disabled={!snapshot?.activeRun || tab === "pda"}
             onClick={() => void handleExportPdf()}
           >
             PDF
@@ -498,6 +517,8 @@ export const App: React.FC = () => {
               onOpenHandoff={(title, data, svg) =>
                 setHandoffModal({ title, data, svg })
               }
+              autoTangentSkim={autoTangentSkim}
+              onAutoTangentSkimChange={setAutoTangentSkim}
               darkMode={darkMode}
             />
           )}
@@ -508,6 +529,8 @@ export const App: React.FC = () => {
               onOpenHandoff={(title, data, svg) =>
                 setHandoffModal({ title, data, svg })
               }
+              secConfig={secConfig}
+              onSecConfigChange={setSecConfig}
               darkMode={darkMode}
             />
           )}

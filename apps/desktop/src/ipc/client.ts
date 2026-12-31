@@ -128,7 +128,8 @@ export async function setRunMetadata(params: {
       modality: params.modality ?? null,
       isBlank: params.isBlank ?? null,
       isRacemate: params.isRacemate ?? null,
-      timepointLabel: params.timepointLabel === undefined ? null : params.timepointLabel,
+      timepointLabel: params.timepointLabel ?? null,
+      clearTimepointLabel: params.timepointLabel === null,
     });
   }
   return browserDemoEngine.setRunMetadata(params);
@@ -159,7 +160,7 @@ export async function saveArchiveDialog(
   if (isTauriRuntime()) {
     return invoke<string | null>("chrom_save_archive_dialog", { format });
   }
-  const json = browserDemoEngine.exportArchiveJson();
+  const json = await browserDemoEngine.exportArchiveJson();
   const snap = browserDemoEngine.getSnapshot();
   const fname = `${snap.activeRun?.id ?? "chromsmith_run"}.chrom`;
   triggerBrowserDownload(json, fname, "application/json");
@@ -270,7 +271,7 @@ export async function computePoolYield(options?: {
       secStandards: options?.secStandards ?? null,
     });
   }
-  return browserDemoEngine.computePoolYield();
+  return browserDemoEngine.computePoolYield(options?.secStandards);
 }
 
 export async function analyzeChiralEe(
@@ -296,7 +297,7 @@ export async function analyzeSecOverlay(
       config: secConfig ?? null,
     });
   }
-  return browserDemoEngine.analyzeSecOverlay();
+  return browserDemoEngine.analyzeSecOverlay(secConfig);
 }
 
 export async function analyzePdaHomogeneity(

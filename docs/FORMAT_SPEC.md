@@ -4,7 +4,7 @@
 
 ### `.chrom` (JSON Study Archive)
 UTF-8 JSON document wrapping `manifest` and `run`:
-- `manifest.format_version`: `"chrom.v1"`
+- `manifest.format_version`: `"chromsmith-archive.v1"`
 - `manifest.posture`: `"Research & Process-Development Use Only (Non-GMP Release)"`
 - `manifest.created_at_iso`: RFC 3339 UTC timestamp
 - `manifest.run_id`: immutable run identifier

@@ -85,3 +85,33 @@ test("closed vendor binary formats return honest open-converter refusal", async 
     );
   }
 });
+
+test("browser archive export emits chromsmith-archive.v1 with SHA-256 payload_sha256", async () => {
+  browserDemoEngine.loadDemo("his_sec_protein_purification");
+  const json = await browserDemoEngine.exportArchiveJson();
+  const parsed = JSON.parse(json);
+  assert.equal(parsed.manifest.format_version, "chromsmith-archive.v1");
+  assert.match(parsed.manifest.payload_sha256, /^[0-9a-f]{64}$/);
+});
+
+test("analyzeSecOverlay honors custom recovery_alert_threshold_pct", () => {
+  browserDemoEngine.loadDemo("igg_sec_6run_stress");
+  const strict = browserDemoEngine.analyzeSecOverlay({
+    hmw_window: [5.5, 7.3],
+    monomer_window: [7.3, 9.2],
+    lmw_window: [9.2, 11.2],
+    excipient_mask_window: [11.2, 14.0],
+    recovery_alert_threshold_pct: 99.5,
+  });
+  const loose = browserDemoEngine.analyzeSecOverlay({
+    hmw_window: [5.5, 7.3],
+    monomer_window: [7.3, 9.2],
+    lmw_window: [9.2, 11.2],
+    excipient_mask_window: [11.2, 14.0],
+    recovery_alert_threshold_pct: 50.0,
+  });
+  assert.ok(
+    strict.runs.filter((r) => r.insoluble_frit_loss_flag).length >
+      loose.runs.filter((r) => r.insoluble_frit_loss_flag).length
+  );
+});

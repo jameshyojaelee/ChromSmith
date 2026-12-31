@@ -264,7 +264,112 @@ fn ensure_extension(path: PathBuf, required_ext: &str) -> PathBuf {
     if current.as_deref() == Some(required_ext) {
         path
     } else {
-        path.with_extension(required_ext)
+        let mut os = path.into_os_string();
+        os.push(".");
+        os.push(required_ext);
+        PathBuf::from(os)
+    }
+}
+
+fn render_figure_bytes(
+    session: &ChromSession,
+    kind: &str,
+    format: &str,
+    auto_tangent_skim: Option<bool>,
+    sec_config: Option<SecOverlayConfig>,
+) -> Result<Vec<u8>, String> {
+    if format != "pdf" && format != "svg" {
+        return Err(format!(
+            "unsupported figure format '{format}' (expected pdf or svg)"
+        ));
+    }
+    if !matches!(kind, "purification" | "chiral" | "sec") {
+        return Err(format!(
+            "unsupported figure kind '{kind}' (expected purification, chiral, or sec)"
+        ));
+    }
+
+    match (kind, format) {
+        ("chiral", fmt) => {
+            let all_runs = session.all_runs().map_err(|e| e.to_string())?;
+            let snap = session.snapshot().map_err(|e| e.to_string())?;
+            let sample = all_runs
+                .iter()
+                .find(|r| r.modality == Modality::ChiralHplc && !r.sample.is_racemate)
+                .cloned()
+                .ok_or_else(|| "no chiral sample run loaded".to_string())?;
+            let racemate = all_runs
+                .iter()
+                .find(|r| r.modality == Modality::ChiralHplc && r.sample.is_racemate);
+            let skim = auto_tangent_skim.unwrap_or(true);
+            let res = analyze_chiral_ee(&sample, racemate, snap.convention, skim)
+                .map_err(|e| e.to_string())?;
+            if fmt == "svg" {
+                render_chiral_butterfly(racemate, &sample, &res)
+                    .map(String::into_bytes)
+                    .map_err(|e| e.to_string())
+            } else {
+                render_chiral_butterfly_pdf(racemate, &sample, &res).map_err(|e| e.to_string())
+            }
+        }
+        ("sec", fmt) => {
+            let all_runs = session.all_runs().map_err(|e| e.to_string())?;
+            let blank = all_runs
+                .iter()
+                .find(|r| r.modality == Modality::BiologicsSec && r.sample.is_blank);
+            let samples: Vec<ChromRun> = all_runs
+                .iter()
+                .filter(|r| r.modality == Modality::BiologicsSec && !r.sample.is_blank)
+                .cloned()
+                .collect();
+            if samples.is_empty() {
+                return Err(
+                    "no biologics SEC runs loaded; load the 6-Run IgG SEC Stress demo first".into(),
+                );
+            }
+            let cfg = resolve_sec_overlay_config(&samples, sec_config)?;
+            let res =
+                analyze_sec_stress_overlay(&samples, blank, &cfg).map_err(|e| e.to_string())?;
+            if fmt == "svg" {
+                render_sec_stress_overlay(&samples, &res, false)
+                    .map(String::into_bytes)
+                    .map_err(|e| e.to_string())
+            } else {
+                render_sec_overlay_pdf(&samples, &res).map_err(|e| e.to_string())
+            }
+        }
+        (_, fmt) => {
+            let run = session.active_run().map_err(|e| e.to_string())?;
+            let snap = session.snapshot().map_err(|e| e.to_string())?;
+            let pool = if !snap.selected_pool_fractions.is_empty() {
+                compute_pool_yield(
+                    &run,
+                    &snap.selected_pool_fractions,
+                    snap.delay_volume_ml,
+                    None,
+                )
+                .ok()
+            } else {
+                None
+            };
+            if fmt == "svg" {
+                let a260 = pool.as_ref().and_then(|p| {
+                    compute_a260_a280_ratio(&run, p.uv_window_start_ml, p.uv_window_end_ml, 0.0)
+                        .ok()
+                });
+                render_purification_figure_1a(
+                    &run,
+                    pool.as_ref(),
+                    a260.as_ref(),
+                    None,
+                    snap.delay_volume_ml,
+                )
+                .map(String::into_bytes)
+                .map_err(|e| e.to_string())
+            } else {
+                render_purification_pdf(&run, pool.as_ref()).map_err(|e| e.to_string())
+            }
+        }
     }
 }
 
@@ -301,30 +406,42 @@ pub fn chrom_open_file(
 }
 
 #[tauri::command]
-pub fn chrom_pick_and_open_file(
+pub async fn chrom_pick_and_open_file(
     state: State<'_, DesktopState>,
 ) -> Result<Option<DesktopSnapshotDto>, String> {
-    let picked = rfd::FileDialog::new()
-        .set_title("Open Chromatography Data")
-        .add_filter(
-            "Chromatography Files",
-            &[
-                "chrom", "chromz", "mzML", "mzml", "cdf", "zip", "res", "csv", "tsv", "json",
-            ],
-        )
-        .add_filter("All Files", &["*"])
-        .pick_file();
-    let Some(path) = picked else {
+    #[allow(unused_mut)]
+    let mut dialog = rfd::AsyncFileDialog::new().set_title("Open Chromatography Data");
+    // Omit filters on macOS because NSOpenPanel merges filters into a single literal extension
+    // list and treats "*" literally, preventing users from picking closed-vendor files (.raw/.d).
+    #[cfg(not(target_os = "macos"))]
+    {
+        dialog = dialog
+            .add_filter(
+                "Chromatography Files",
+                &[
+                    "chrom", "chromz", "mzML", "mzml", "cdf", "zip", "res", "csv", "tsv", "json",
+                ],
+            )
+            .add_filter("All Files", &["*"]);
+    }
+
+    let Some(handle) = dialog.pick_file().await else {
         return Ok(None);
     };
-    let path_str = path
+    let path_str = handle
+        .path()
         .to_str()
-        .ok_or_else(|| "selected path contains invalid UTF-8".to_string())?;
-    open_file_into_session(&state.session, path_str, None).map(Some)
+        .ok_or_else(|| "selected path contains invalid UTF-8".to_string())?
+        .to_string();
+    let session = state.session.clone();
+    tauri::async_runtime::spawn_blocking(move || open_file_into_session(&session, &path_str, None))
+        .await
+        .map_err(|e| format!("file open worker failed: {e}"))?
+        .map(Some)
 }
 
 #[tauri::command]
-pub fn chrom_save_archive_dialog(
+pub async fn chrom_save_archive_dialog(
     state: State<'_, DesktopState>,
     format: Option<String>,
 ) -> Result<Option<String>, String> {
@@ -339,15 +456,16 @@ pub fn chrom_save_archive_dialog(
         _ => "chromz",
     };
     let stem = sanitize_filename_stem(&active_run.id);
-    let picked = rfd::FileDialog::new()
+    let dialog = rfd::AsyncFileDialog::new()
         .set_title("Save ChromSmith Archive")
         .set_file_name(format!("{stem}.{default_ext}"))
         .add_filter("ChromSmith Archive (.chromz)", &["chromz"])
-        .add_filter("ChromSmith Study JSON (.chrom)", &["chrom"])
-        .save_file();
-    let Some(raw_path) = picked else {
+        .add_filter("ChromSmith Study JSON (.chrom)", &["chrom"]);
+
+    let Some(handle) = dialog.save_file().await else {
         return Ok(None);
     };
+    let raw_path = handle.path().to_path_buf();
 
     let chosen_ext = raw_path
         .extension()
@@ -356,22 +474,26 @@ pub fn chrom_save_archive_dialog(
         .filter(|e| e == "chrom" || e == "chromz")
         .unwrap_or_else(|| default_ext.to_string());
     let out_path = ensure_extension(raw_path, &chosen_ext);
-    let archive = ChromArchive::new(active_run, utc_now_iso()).map_err(|e| e.to_string())?;
 
-    if chosen_ext == "chrom" {
-        let json = archive.to_chrom_json().map_err(|e| e.to_string())?;
-        fs::write(&out_path, json.as_bytes())
-            .map_err(|e| format!("failed saving {}: {e}", out_path.display()))?;
-    } else {
-        let bytes = archive.to_chromz_bytes().map_err(|e| e.to_string())?;
-        fs::write(&out_path, &bytes)
-            .map_err(|e| format!("failed saving {}: {e}", out_path.display()))?;
-    }
-    Ok(Some(out_path.to_string_lossy().into_owned()))
+    tauri::async_runtime::spawn_blocking(move || {
+        let archive = ChromArchive::new(active_run, utc_now_iso()).map_err(|e| e.to_string())?;
+        if chosen_ext == "chrom" {
+            let json = archive.to_chrom_json().map_err(|e| e.to_string())?;
+            fs::write(&out_path, json.as_bytes())
+                .map_err(|e| format!("failed saving {}: {e}", out_path.display()))?;
+        } else {
+            let bytes = archive.to_chromz_bytes().map_err(|e| e.to_string())?;
+            fs::write(&out_path, &bytes)
+                .map_err(|e| format!("failed saving {}: {e}", out_path.display()))?;
+        }
+        Ok(Some(out_path.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|e| format!("archive save worker failed: {e}"))?
 }
 
 #[tauri::command]
-pub fn chrom_export_figure_dialog(
+pub async fn chrom_export_figure_dialog(
     state: State<'_, DesktopState>,
     kind: String,
     format: String,
@@ -379,90 +501,51 @@ pub fn chrom_export_figure_dialog(
     sec_config: Option<SecOverlayConfig>,
 ) -> Result<Option<String>, String> {
     let norm_fmt = format.to_ascii_lowercase();
-    if norm_fmt != "pdf" && norm_fmt != "svg" {
-        return Err(format!("unsupported figure format '{format}' (expected pdf or svg)"));
-    }
     let norm_kind = kind.to_ascii_lowercase();
+    let session = state.session.clone();
+    let kind_for_render = norm_kind.clone();
+    let fmt_for_render = norm_fmt.clone();
+
+    // Render & validate BEFORE opening the Save dialog so errors fail fast cleanly
+    let rendered_bytes = tauri::async_runtime::spawn_blocking(move || {
+        render_figure_bytes(
+            &session,
+            &kind_for_render,
+            &fmt_for_render,
+            auto_tangent_skim,
+            sec_config,
+        )
+    })
+    .await
+    .map_err(|e| format!("figure render worker failed: {e}"))??;
+
     let filter_label = if norm_fmt == "pdf" {
         "Vector PDF 1.4 (.pdf)"
     } else {
         "Publication SVG (.svg)"
     };
-    let default_name = format!("chromsmith_{}_{}.{}", sanitize_filename_stem(&norm_kind), "figure", norm_fmt);
-    let picked = rfd::FileDialog::new()
+    let default_name = format!(
+        "chromsmith_{}_figure.{}",
+        sanitize_filename_stem(&norm_kind),
+        norm_fmt
+    );
+    let dialog = rfd::AsyncFileDialog::new()
         .set_title("Export Publication Figure")
         .set_file_name(default_name)
-        .add_filter(filter_label, &[norm_fmt.as_str()])
-        .save_file();
-    let Some(raw_path) = picked else {
+        .add_filter(filter_label, &[norm_fmt.as_str()]);
+
+    let Some(handle) = dialog.save_file().await else {
         return Ok(None);
     };
-    let out_path = ensure_extension(raw_path, &norm_fmt);
+    let out_path = ensure_extension(handle.path().to_path_buf(), &norm_fmt);
 
-    if norm_fmt == "svg" {
-        let svg = chrom_render_svg(
-            state,
-            Some(RenderSvgRequest {
-                kind: Some(norm_kind),
-                auto_tangent_skim,
-                sec_config,
-            }),
-        )?;
-        fs::write(&out_path, svg.as_bytes())
+    tauri::async_runtime::spawn_blocking(move || {
+        fs::write(&out_path, &rendered_bytes)
             .map_err(|e| format!("failed writing {}: {e}", out_path.display()))?;
-        return Ok(Some(out_path.to_string_lossy().into_owned()));
-    }
-
-    let pdf_bytes = match norm_kind.as_str() {
-        "chiral" => {
-            let all_runs = state.session.all_runs().map_err(|e| e.to_string())?;
-            let snap = state.session.snapshot().map_err(|e| e.to_string())?;
-            let sample = all_runs
-                .iter()
-                .find(|r| r.modality == Modality::ChiralHplc && !r.sample.is_racemate)
-                .cloned()
-                .ok_or_else(|| "no chiral sample run loaded".to_string())?;
-            let racemate = all_runs.iter().find(|r| r.sample.is_racemate);
-            let skim = auto_tangent_skim.unwrap_or(true);
-            let res = analyze_chiral_ee(&sample, racemate, snap.convention, skim)
-                .map_err(|e| e.to_string())?;
-            render_chiral_butterfly_pdf(racemate, &sample, &res).map_err(|e| e.to_string())?
-        }
-        "sec" => {
-            let all_runs = state.session.all_runs().map_err(|e| e.to_string())?;
-            let blank = all_runs
-                .iter()
-                .find(|r| r.modality == Modality::BiologicsSec && r.sample.is_blank);
-            let samples: Vec<ChromRun> = all_runs
-                .iter()
-                .filter(|r| r.modality == Modality::BiologicsSec && !r.sample.is_blank)
-                .cloned()
-                .collect();
-            let cfg = resolve_sec_overlay_config(&samples, sec_config)?;
-            let res = analyze_sec_stress_overlay(&samples, blank, &cfg)
-                .map_err(|e| e.to_string())?;
-            render_sec_overlay_pdf(&samples, &res).map_err(|e| e.to_string())?
-        }
-        _ => {
-            let run = state.session.active_run().map_err(|e| e.to_string())?;
-            let snap = state.session.snapshot().map_err(|e| e.to_string())?;
-            let pool = if !snap.selected_pool_fractions.is_empty() {
-                compute_pool_yield(
-                    &run,
-                    &snap.selected_pool_fractions,
-                    snap.delay_volume_ml,
-                    None,
-                )
-                .ok()
-            } else {
-                None
-            };
-            render_purification_pdf(&run, pool.as_ref()).map_err(|e| e.to_string())?
-        }
-    };
-    fs::write(&out_path, &pdf_bytes)
-        .map_err(|e| format!("failed writing {}: {e}", out_path.display()))?;
-    Ok(Some(out_path.to_string_lossy().into_owned()))
+        Ok(Some(out_path.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|e| format!("figure write worker failed: {e}"))?
 }
 
 #[tauri::command]
@@ -484,8 +567,14 @@ pub fn chrom_set_run_metadata(
     modality: Option<Modality>,
     is_blank: Option<bool>,
     is_racemate: Option<bool>,
-    timepoint_label: Option<Option<String>>,
+    timepoint_label: Option<String>,
+    clear_timepoint_label: Option<bool>,
 ) -> Result<DesktopSnapshotDto, String> {
+    let tp_update = if clear_timepoint_label.unwrap_or(false) {
+        Some(None)
+    } else {
+        timepoint_label.map(Some)
+    };
     state
         .session
         .set_run_metadata(
@@ -493,7 +582,7 @@ pub fn chrom_set_run_metadata(
             modality,
             is_blank,
             is_racemate,
-            timepoint_label,
+            tp_update,
         )
         .map_err(|e| e.to_string())?;
     build_snapshot(&state.session)
@@ -623,6 +712,7 @@ pub fn chrom_compute_pool_yield(
 
     // Only apply built-in demo SEC calibration standards when the active run is actually the
     // built-in purification demo; never silently inject demo standards onto user-imported runs!
+    let user_supplied_stds = sec_standards.as_ref().is_some_and(|s| !s.is_empty());
     let effective_stds = match sec_standards {
         Some(s) if !s.is_empty() => Some(s),
         _ => {
@@ -641,7 +731,13 @@ pub fn chrom_compute_pool_yield(
         run.column.total_included_volume_ml,
         effective_stds.as_deref(),
     ) {
-        estimate_apparent_sec_mw(mid_vol, v0, vt, stds).ok()
+        match estimate_apparent_sec_mw(mid_vol, v0, vt, stds) {
+            Ok(est) => Some(est),
+            Err(e) if user_supplied_stds => {
+                return Err(format!("invalid custom SEC standards: {e}"));
+            }
+            Err(_) => None,
+        }
     } else {
         None
     };
@@ -683,7 +779,7 @@ pub fn chrom_analyze_chiral_ee(
         Some(id) => state.session.get_run(id).ok(),
         None => all_runs
             .iter()
-            .find(|r| r.sample.is_racemate)
+            .find(|r| r.modality == Modality::ChiralHplc && r.sample.is_racemate)
             .cloned(),
     };
 
@@ -765,69 +861,12 @@ pub fn chrom_render_svg(
     let kind = request
         .as_ref()
         .and_then(|r| r.kind.as_deref())
-        .unwrap_or("purification");
-    match kind {
-        "chiral" => {
-            let all_runs = state.session.all_runs().map_err(|e| e.to_string())?;
-            let snap = state.session.snapshot().map_err(|e| e.to_string())?;
-            let sample = all_runs
-                .iter()
-                .find(|r| r.modality == Modality::ChiralHplc && !r.sample.is_racemate)
-                .cloned()
-                .ok_or_else(|| "no chiral sample run loaded".to_string())?;
-            let racemate = all_runs.iter().find(|r| r.sample.is_racemate);
-            let skim = request
-                .as_ref()
-                .and_then(|r| r.auto_tangent_skim)
-                .unwrap_or(true);
-            let res = analyze_chiral_ee(&sample, racemate, snap.convention, skim)
-                .map_err(|e| e.to_string())?;
-            render_chiral_butterfly(racemate, &sample, &res).map_err(|e| e.to_string())
-        }
-        "sec" => {
-            let all_runs = state.session.all_runs().map_err(|e| e.to_string())?;
-            let blank = all_runs
-                .iter()
-                .find(|r| r.modality == Modality::BiologicsSec && r.sample.is_blank);
-            let samples: Vec<ChromRun> = all_runs
-                .iter()
-                .filter(|r| r.modality == Modality::BiologicsSec && !r.sample.is_blank)
-                .cloned()
-                .collect();
-            let user_cfg = request.as_ref().and_then(|r| r.sec_config.clone());
-            let cfg = resolve_sec_overlay_config(&samples, user_cfg)?;
-            let res = analyze_sec_stress_overlay(&samples, blank, &cfg)
-                .map_err(|e| e.to_string())?;
-            render_sec_stress_overlay(&samples, &res, false).map_err(|e| e.to_string())
-        }
-        _ => {
-            let run = state.session.active_run().map_err(|e| e.to_string())?;
-            let snap = state.session.snapshot().map_err(|e| e.to_string())?;
-            let pool = if !snap.selected_pool_fractions.is_empty() {
-                compute_pool_yield(
-                    &run,
-                    &snap.selected_pool_fractions,
-                    snap.delay_volume_ml,
-                    None,
-                )
-                .ok()
-            } else {
-                None
-            };
-            let a260 = pool.as_ref().and_then(|p| {
-                // `p.uv_window_*` is already delay-shifted onto UV coordinates.
-                compute_a260_a280_ratio(&run, p.uv_window_start_ml, p.uv_window_end_ml, 0.0).ok()
-            });
-            render_purification_figure_1a(
-                &run,
-                pool.as_ref(),
-                a260.as_ref(),
-                None,
-                snap.delay_volume_ml,
-            )
-            .map_err(|e| e.to_string())
-        }
-    }
+        .unwrap_or("purification")
+        .to_ascii_lowercase();
+    let auto_tangent_skim = request.as_ref().and_then(|r| r.auto_tangent_skim);
+    let sec_config = request.and_then(|r| r.sec_config);
+    let bytes = render_figure_bytes(&state.session, &kind, "svg", auto_tangent_skim, sec_config)?;
+    String::from_utf8(bytes).map_err(|e| format!("rendered SVG is invalid UTF-8: {e}"))
 }
 
 #[tauri::command]
@@ -865,6 +904,11 @@ pub fn chrom_export_handoff(
                 .filter(|r| r.modality == Modality::BiologicsSec && !r.sample.is_blank)
                 .cloned()
                 .collect();
+            if samples.is_empty() {
+                return Err(
+                    "no biologics SEC runs loaded; load the 6-Run IgG SEC Stress demo first".into(),
+                );
+            }
             let cfg = resolve_sec_overlay_config(&samples, request.sec_config)?;
             let overlay = analyze_sec_stress_overlay(&samples, blank, &cfg)
                 .map_err(|e| e.to_string())?;
@@ -918,4 +962,41 @@ pub fn chrom_import_pstash(
 #[tauri::command]
 pub fn chrom_get_osi_manifest() -> Value {
     osi_app_v2_manifest()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ensure_extension_preserves_dotted_stems() {
+        assert_eq!(
+            ensure_extension(PathBuf::from("pCS-48.5kDa"), "chromz"),
+            PathBuf::from("pCS-48.5kDa.chromz")
+        );
+        assert_eq!(
+            ensure_extension(PathBuf::from("igg_t0.5"), "pdf"),
+            PathBuf::from("igg_t0.5.pdf")
+        );
+        assert_eq!(
+            ensure_extension(PathBuf::from("study.chromz"), "chromz"),
+            PathBuf::from("study.chromz")
+        );
+        assert_eq!(
+            ensure_extension(PathBuf::from("study.CHROMZ"), "chromz"),
+            PathBuf::from("study.CHROMZ")
+        );
+    }
+
+    #[test]
+    fn utc_now_iso_matches_rfc3339_format() {
+        let ts = utc_now_iso();
+        assert_eq!(ts.len(), 20, "unexpected timestamp: {ts}");
+        assert!(ts.ends_with('Z'));
+        assert_eq!(&ts[4..5], "-");
+        assert_eq!(&ts[7..8], "-");
+        assert_eq!(&ts[10..11], "T");
+        assert_eq!(&ts[13..14], ":");
+        assert_eq!(&ts[16..17], ":");
+    }
 }

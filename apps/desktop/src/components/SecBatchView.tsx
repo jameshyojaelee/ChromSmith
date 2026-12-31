@@ -24,6 +24,8 @@ interface SecBatchViewProps {
   snapshot: DesktopSnapshotDto;
   onSnapshotUpdate: (snap: DesktopSnapshotDto) => void;
   onOpenHandoff: (title: string, data: Record<string, unknown>, svg?: string) => void;
+  secConfig: SecOverlayConfig;
+  onSecConfigChange: React.Dispatch<React.SetStateAction<SecOverlayConfig>>;
   darkMode: boolean;
 }
 
@@ -40,6 +42,8 @@ export const SecBatchView: React.FC<SecBatchViewProps> = ({
   snapshot,
   onSnapshotUpdate,
   onOpenHandoff,
+  secConfig,
+  onSecConfigChange,
   darkMode,
 }) => {
   const [secResult, setSecResult] = useState<SecStressOverlayResult | null>(null);
@@ -49,13 +53,6 @@ export const SecBatchView: React.FC<SecBatchViewProps> = ({
   const [calibOls, setCalibOls] = useState<CalibrationResult | null>(null);
   const [subtractBlankView, setSubtractBlankView] = useState(true);
   const [showWindowEditor, setShowWindowEditor] = useState(false);
-  const [secConfig, setSecConfig] = useState<SecOverlayConfig>({
-    hmw_window: [5.5, 7.3],
-    monomer_window: [7.3, 9.2],
-    lmw_window: [9.2, 11.2],
-    excipient_mask_window: [11.2, 14.0],
-    recovery_alert_threshold_pct: 90.0,
-  });
   const [secError, setSecError] = useState<string | null>(null);
 
   const secSummaries = snapshot.runs.filter(
@@ -318,7 +315,7 @@ export const SecBatchView: React.FC<SecBatchViewProps> = ({
                         style={{ width: 62 }}
                         value={secConfig[key][0]}
                         onChange={(e) =>
-                          setSecConfig((c) => ({
+                          onSecConfigChange((c) => ({
                             ...c,
                             [key]: [Number(e.target.value), c[key][1]],
                           }))
@@ -330,7 +327,7 @@ export const SecBatchView: React.FC<SecBatchViewProps> = ({
                         style={{ width: 62 }}
                         value={secConfig[key][1]}
                         onChange={(e) =>
-                          setSecConfig((c) => ({
+                          onSecConfigChange((c) => ({
                             ...c,
                             [key]: [c[key][0], Number(e.target.value)],
                           }))
@@ -349,7 +346,7 @@ export const SecBatchView: React.FC<SecBatchViewProps> = ({
                     style={{ width: 72 }}
                     value={secConfig.recovery_alert_threshold_pct}
                     onChange={(e) =>
-                      setSecConfig((c) => ({
+                      onSecConfigChange((c) => ({
                         ...c,
                         recovery_alert_threshold_pct: Number(e.target.value),
                       }))
@@ -399,7 +396,9 @@ export const SecBatchView: React.FC<SecBatchViewProps> = ({
                       </td>
                       <td>
                         {m.insoluble_frit_loss_flag ? (
-                          <span className="pill pill-danger">Frit Loss (&lt;90%)</span>
+                          <span className="pill pill-danger">
+                            Frit Loss (&lt;{secConfig.recovery_alert_threshold_pct.toFixed(0)}%)
+                          </span>
                         ) : (
                           <span className="pill pill-ok">OK</span>
                         )}

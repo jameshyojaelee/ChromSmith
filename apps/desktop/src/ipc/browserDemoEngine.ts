@@ -16,6 +16,8 @@ import {
   type PoolYieldReportDto,
   type PoolYieldResult,
   type SecMwEstimate,
+  type SecOverlayConfig,
+  type SecStandardPoint,
   type SecStressOverlayResult,
   type ShiftedFraction,
 } from "@chromsmith/ui";
@@ -745,16 +747,28 @@ class BrowserDemoEngine {
     return this.getSnapshot();
   }
 
-  exportArchiveJson(): string {
+  async exportArchiveJson(): Promise<string> {
     const active = this.runs.find((r) => r.id === this.activeRunId) ?? this.runs[0];
+    const runJson = JSON.stringify(active ?? null);
+    let payloadSha256 = "";
+    if (globalThis.crypto?.subtle) {
+      const digest = await globalThis.crypto.subtle.digest(
+        "SHA-256",
+        new TextEncoder().encode(runJson)
+      );
+      payloadSha256 = Array.from(new Uint8Array(digest))
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("");
+    }
     return JSON.stringify(
       {
         manifest: {
-          format_version: "chrom.v1",
+          format_version: "chromsmith-archive.v1",
           posture: POSTURE_NOTICE,
           created_at_iso: new Date().toISOString(),
           run_id: active?.id ?? "unknown",
           raw_sha256: active?.raw_sha256 ?? "",
+          payload_sha256: payloadSha256,
         },
         run: active ?? null,
       },
@@ -783,7 +797,7 @@ class BrowserDemoEngine {
     return { imported: parsed, snapshot: this.getSnapshot() };
   }
 
-  computePoolYield(): PoolYieldReportDto {
+  computePoolYield(secStandards?: SecStandardPoint[]): PoolYieldReportDto {
     const run = this.runs.find((r) => r.id === this.activeRunId);
     if (!run) throw new Error("No active run");
     const pathMm = run.column.flow_cell_pathlength_mm;
@@ -883,16 +897,43 @@ class BrowserDemoEngine {
     if (v0 && vt && vt > v0) {
       const midV = 0.5 * (uvStart + uvEnd);
       const kav = (midV - v0) / (vt - v0);
-      // Calibration fit from Thyroglobulin 669, Aldolase 158, Ovalbumin 44, RNase A 13.7
-      const slope = -2.976;
-      const intercept = 3.047;
+      // Fit log10(MW) ~ K_av from user-supplied standards when provided, else built-in demo curve
+      let slope = -2.976;
+      let intercept = 3.047;
+      let r2 = 0.997;
+      if (secStandards && secStandards.length >= 2) {
+        const pts = secStandards
+          .filter((s) => s.molecular_weight_kda > 0 && Number.isFinite(s.elution_volume_ml))
+          .map((s) => ({
+            k: (s.elution_volume_ml - v0) / (vt - v0),
+            y: Math.log10(s.molecular_weight_kda),
+          }));
+        if (pts.length >= 2) {
+          const mx = pts.reduce((a, p) => a + p.k, 0) / pts.length;
+          const my = pts.reduce((a, p) => a + p.y, 0) / pts.length;
+          const sxx = pts.reduce((a, p) => a + (p.k - mx) ** 2, 0);
+          const sxy = pts.reduce((a, p) => a + (p.k - mx) * (p.y - my), 0);
+          if (sxx > 1e-12) {
+            slope = sxy / sxx;
+            intercept = my - slope * mx;
+            if (slope >= 0) {
+              throw new Error(
+                "Invalid SEC calibration: log10(MW) vs K_av slope must be strictly negative."
+              );
+            }
+            const ssTot = pts.reduce((a, p) => a + (p.y - my) ** 2, 0);
+            const ssRes = pts.reduce((a, p) => a + (p.y - (intercept + slope * p.k)) ** 2, 0);
+            r2 = ssTot > 0 ? 1 - ssRes / ssTot : 1;
+          }
+        }
+      }
       if (kav <= 0.03) {
         secMw = {
           label: SEC_MW_LABEL,
           kav,
           regime: "void_excluded_aggregate",
           apparent_mw_kda: null,
-          calibration_r_squared: 0.997,
+          calibration_r_squared: r2,
           slope,
           intercept,
           warnings: [
@@ -905,7 +946,7 @@ class BrowserDemoEngine {
           kav,
           regime: "delayed_elution_matrix_interaction",
           apparent_mw_kda: null,
-          calibration_r_squared: 0.997,
+          calibration_r_squared: r2,
           slope,
           intercept,
           warnings: [
@@ -918,7 +959,7 @@ class BrowserDemoEngine {
           kav,
           regime: "calibrated_globular",
           apparent_mw_kda: Math.pow(10, intercept + slope * kav),
-          calibration_r_squared: 0.997,
+          calibration_r_squared: r2,
           slope,
           intercept,
           warnings: [],
@@ -1074,7 +1115,12 @@ class BrowserDemoEngine {
     };
   }
 
-  analyzeSecOverlay(): SecStressOverlayResult {
+  analyzeSecOverlay(secConfig?: SecOverlayConfig): SecStressOverlayResult {
+    const hmwWin = secConfig?.hmw_window ?? [5.5, 7.3];
+    const monoWin = secConfig?.monomer_window ?? [7.3, 9.2];
+    const lmwWin = secConfig?.lmw_window ?? [9.2, 11.2];
+    const thresholdPct = secConfig?.recovery_alert_threshold_pct ?? 90.0;
+    const excipMasked = secConfig ? Boolean(secConfig.excipient_mask_window) : true;
     const secRuns = this.runs.filter(
       (r) => r.modality === "biologics_sec" && !r.sample.is_blank
     );
@@ -1089,9 +1135,9 @@ class BrowserDemoEngine {
       const yNet = blankY
         ? ch.y.map((v, i) => Math.max(0, v - (blankY[i] ?? 0)))
         : ch.y;
-      const hmw = trapzInWindow(ch.x, yNet, 5.5, 7.3);
-      const mono = trapzInWindow(ch.x, yNet, 7.3, 9.2);
-      const lmw = trapzInWindow(ch.x, yNet, 9.2, 11.2);
+      const hmw = trapzInWindow(ch.x, yNet, hmwWin[0], hmwWin[1]);
+      const mono = trapzInWindow(ch.x, yNet, monoWin[0], monoWin[1]);
+      const lmw = trapzInWindow(ch.x, yNet, lmwWin[0], lmwWin[1]);
       const total = Math.max(1e-9, hmw + mono + lmw);
       if (idx === 0) t0Total = total;
       const recovery = (100 * total) / t0Total;
@@ -1109,7 +1155,7 @@ class BrowserDemoEngine {
         monomer_percent: (100 * mono) / total,
         lmw_percent: (100 * lmw) / total,
         total_area_recovery_pct: recovery,
-        insoluble_frit_loss_flag: recovery < 90.0,
+        insoluble_frit_loss_flag: recovery < thresholdPct,
         retention_shift_min: idx * 0.008,
       };
     });
@@ -1119,13 +1165,13 @@ class BrowserDemoEngine {
       t0_run_id: metrics[0]?.run_id ?? "igg-t0",
       t0_total_area: t0Total,
       blank_subtracted: Boolean(blank),
-      excipient_zone_masked: true,
+      excipient_zone_masked: excipMasked,
       runs: metrics,
       warnings: flagged.map(
         (f) =>
           `${f.timepoint_label} Total Area Recovery = ${f.total_area_recovery_pct.toFixed(
             1
-          )}% vs. T0 (< 90%): Insoluble aggregate precipitation on SEC column frit suspected!`
+          )}% vs. T0 (< ${thresholdPct.toFixed(0)}%): Insoluble aggregate precipitation on SEC column frit suspected!`
       ),
     };
   }

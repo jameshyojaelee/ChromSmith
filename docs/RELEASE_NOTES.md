@@ -10,7 +10,7 @@
   - **100 / 100 PASS** on `CHROM-100` (`176.5 ms`).
   - Independent Python differential parity vs. SciPy / NumPy / `pybaselines`: `erfcx` **`6.15e-16`**, `eval_emg` **`1.21e-15`**, WLS `1/x²` ICH Q2(R2) $s_{b_0}$ LOD/LOQ **`<= 8.73e-16`**, real-trace top-peak areas **`<= 9.13e-16`**.
 - **Security & Robustness Hardening (Multi-Round Security Verification):**
-  - Strict XML/paint/entity allowlist SVG firewall (0 bypasses / 0 panics across 190 malicious XSS, CSS-escape, and multi-byte UTF-8 payloads).
+  - Strict XML/paint/entity allowlist SVG firewall (0 bypasses / 0 panics across 36 tracked adversarial XSS, CSS-escape, and multi-byte UTF-8 payloads in `render_and_engine_regressions.rs` and `CHROM-100` C099).
   - NetCDF-3 non-leading unlimited dim DoS & rank OOM guards; CFB DIFAT/directory-cycle/MiniFAT OOM guards; nested ZIP depth/ratio caps & ZIP64 EOCD64 parsing; `.chrom` JSON `payload_sha256` tamper checks.
   - Pre-read file-size OOM check, fail-closed `StrictOffline` default, and `--tools ""` + bounded concurrent `stderr` drain in AI Copilot subprocesses.
 - **Desktop MVP & Release Engineering:**

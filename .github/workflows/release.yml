@@ -68,11 +68,12 @@ jobs:
               "apps/desktop/src-tauri/tauri.conf.json": json.loads(pathlib.Path("apps/desktop/src-tauri/tauri.conf.json").read_text(encoding="utf-8"))["version"],
               "package.json": json.loads(pathlib.Path("package.json").read_text(encoding="utf-8"))["version"],
               "apps/desktop/package.json": json.loads(pathlib.Path("apps/desktop/package.json").read_text(encoding="utf-8"))["version"],
+              "packages/chrom-ui/package.json": json.loads(pathlib.Path("packages/chrom-ui/package.json").read_text(encoding="utf-8"))["version"],
           }
           mismatches = {k: v for k, v in versions.items() if v != expected}
           if mismatches:
               raise SystemExit(f"Version mismatch for tag '{tag}' (expected '{expected}'): {mismatches}")
-          print(f"Verified version parity ({expected}) across all 5 manifests for {tag}")
+          print(f"Verified version parity ({expected}) across all 6 manifests for {tag}")
           PY
 
       - name: Enforce Clean-Room Trademark & IP Gate
@@ -334,16 +335,22 @@ jobs:
         run: |
           set -euo pipefail
           TARGET_SHA="$(git rev-parse HEAD)"
-          if [ -f docs/RELEASE_NOTES.md ] && grep -qE "^## .*${TAG}([^0-9A-Za-z.-]|$)|^# .*${TAG}([^0-9A-Za-z.-]|$)" docs/RELEASE_NOTES.md; then
+          ESCAPED_TAG="${TAG//./\\.}"
+          if [[ "$TAG" == *-* ]]; then
+            REL_FLAG="--prerelease"
+          else
+            REL_FLAG="--latest"
+          fi
+          if [ -f docs/RELEASE_NOTES.md ] && grep -qE "^## .*${ESCAPED_TAG}([^0-9A-Za-z.-]|$)|^# .*${ESCAPED_TAG}([^0-9A-Za-z.-]|$)" docs/RELEASE_NOTES.md; then
             gh release create "$TAG" all-assets/* \
               --target "$TARGET_SHA" \
               --title "ChromSmith $TAG" \
               --notes-file docs/RELEASE_NOTES.md \
-              --latest
+              "$REL_FLAG"
           else
             gh release create "$TAG" all-assets/* \
               --target "$TARGET_SHA" \
               --title "ChromSmith $TAG" \
               --generate-notes \
-              --latest
+              "$REL_FLAG"
           fi

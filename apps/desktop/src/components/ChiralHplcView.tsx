@@ -22,6 +22,8 @@ interface ChiralHplcViewProps {
   snapshot: DesktopSnapshotDto;
   onSnapshotUpdate: (snap: DesktopSnapshotDto) => void;
   onOpenHandoff: (title: string, data: Record<string, unknown>, svg?: string) => void;
+  autoTangentSkim: boolean;
+  onAutoTangentSkimChange: (value: boolean) => void;
   darkMode: boolean;
 }
 
@@ -35,9 +37,10 @@ export const ChiralHplcView: React.FC<ChiralHplcViewProps> = ({
   snapshot,
   onSnapshotUpdate,
   onOpenHandoff,
+  autoTangentSkim,
+  onAutoTangentSkimChange,
   darkMode,
 }) => {
-  const [autoTangentSkim, setAutoTangentSkim] = useState(true);
   const [result, setResult] = useState<ChiralEeResult | null>(null);
   const [racemateRun, setRacemateRun] = useState<ChromRun | null>(null);
   const [sampleRun, setSampleRun] = useState<ChromRun | null>(null);
@@ -247,14 +250,14 @@ export const ChiralHplcView: React.FC<ChiralHplcViewProps> = ({
               <button
                 type="button"
                 className={`seg-pill ${autoTangentSkim ? "is-active" : ""}`}
-                onClick={() => setAutoTangentSkim(true)}
+                onClick={() => onAutoTangentSkimChange(true)}
               >
                 Exponential Tangent Skim
               </button>
               <button
                 type="button"
                 className={`seg-pill ${!autoTangentSkim ? "is-active" : ""}`}
-                onClick={() => setAutoTangentSkim(false)}
+                onClick={() => onAutoTangentSkimChange(false)}
               >
                 Perpendicular Drop
               </button>
