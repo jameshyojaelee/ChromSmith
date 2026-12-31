@@ -221,3 +221,53 @@ fn pyramid_out_of_range_and_handoff_honesty() {
         assert_eq!(row.biological_replicate_id, "unassigned");
     }
 }
+
+#[test]
+fn session_undo_redo_metadata_and_column_validation() {
+    use chrom_engine::ChromSession;
+    use chrom_model::{ColumnMetadata, Modality};
+
+    let session = ChromSession::new();
+    let purif = demo_his_sec_protein_purification();
+    let run_id = session.add_run(purif.run).unwrap();
+    assert!(!session.can_undo().unwrap());
+    assert!(!session.can_redo().unwrap());
+
+    session.set_delay_volume(0.85).unwrap();
+    assert!(session.can_undo().unwrap());
+    assert!((session.snapshot().unwrap().delay_volume_ml - 0.85).abs() < 1e-12);
+    assert!(session.undo().unwrap());
+    assert!(!session.can_undo().unwrap());
+    assert!(session.can_redo().unwrap());
+    assert!(session.redo().unwrap());
+    assert!((session.snapshot().unwrap().delay_volume_ml - 0.85).abs() < 1e-12);
+
+    // Run metadata tagging works for imported runs
+    session
+        .set_run_metadata(
+            Some(&run_id),
+            Some(Modality::BiologicsSec),
+            Some(true),
+            Some(false),
+            Some(Some("T0".to_string())),
+        )
+        .unwrap();
+    let updated = session.get_run(&run_id).unwrap();
+    assert_eq!(updated.modality, Modality::BiologicsSec);
+    assert!(updated.sample.is_blank);
+    assert!(!updated.sample.is_racemate);
+    assert_eq!(updated.sample.timepoint_label.as_deref(), Some("T0"));
+
+    // Reject zero/negative/NaN column metadata
+    let bad_col = ColumnMetadata {
+        column_volume_ml: Some(-5.0),
+        ..ColumnMetadata::default()
+    };
+    assert!(session.set_column_metadata(Some(&run_id), bad_col).is_err());
+
+    let bad_nan = ColumnMetadata {
+        flow_cell_pathlength_mm: Some(f64::NAN),
+        ..ColumnMetadata::default()
+    };
+    assert!(session.set_column_metadata(Some(&run_id), bad_nan).is_err());
+}

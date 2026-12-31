@@ -151,6 +151,8 @@ export interface DesktopSnapshotDto {
   runs: RunSummaryDto[];
   activeRun: ChromRun | null;
   postureNotice: string;
+  canUndo?: boolean;
+  canRedo?: boolean;
 }
 
 export interface DemoDescriptor {

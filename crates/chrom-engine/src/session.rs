@@ -5,7 +5,7 @@ use chrom_dsp::{
     BaselineMethod, IntegrationSummary, MethodConvention, PeakDetectionConfig, PoolYieldResult,
     compute_baseline, compute_pool_yield, detect_and_integrate_peaks,
 };
-use chrom_model::{ChromRun, ColumnMetadata};
+use chrom_model::{ChromRun, ColumnMetadata, Modality};
 use chrom_render::render_purification_figure_1a;
 use serde::{Deserialize, Serialize};
 
@@ -75,6 +75,8 @@ impl ChromSession {
             .write()
             .map_err(|_| ChromEngineError::LockPoisoned)?;
 
+        // Clear any stale pyramid entries for this run ID before inserting updated channels
+        guard.pyramids.retain(|(rid, _), _| rid != &id);
         for ch in &run.channels {
             let pyr = MinMaxPyramid::build(ch.x.clone(), ch.y_in_au());
             guard.pyramids.insert((id.clone(), ch.id.clone()), pyr);
@@ -220,11 +222,32 @@ impl ChromSession {
 
     /// Explicitly update column & flow-cell physical metadata on the active run (or named run).
     /// Never silently defaults `column_volume_ml` or `flow_cell_pathlength_mm`.
+    /// Validates that any supplied physical values are finite and strictly positive.
     pub fn set_column_metadata(
         &self,
         run_id: Option<&str>,
         column: ColumnMetadata,
     ) -> Result<ColumnMetadata, ChromEngineError> {
+        let checks = [
+            ("column_volume_ml", column.column_volume_ml),
+            ("void_volume_ml", column.void_volume_ml),
+            ("total_included_volume_ml", column.total_included_volume_ml),
+            ("flow_cell_pathlength_mm", column.flow_cell_pathlength_mm),
+            (
+                "extinction_coeff_m_inv_cm_inv",
+                column.extinction_coeff_m_inv_cm_inv,
+            ),
+            ("molecular_weight_da", column.molecular_weight_da),
+        ];
+        for (name, val) in checks {
+            if let Some(v) = val
+                && (!v.is_finite() || v <= 0.0)
+            {
+                return Err(ChromEngineError::Dsp(chrom_dsp::ChromDspError::InvalidInput(
+                    format!("{name} must be finite and > 0, got {v}"),
+                )));
+            }
+        }
         let mut guard = self
             .inner
             .write()
@@ -244,6 +267,66 @@ impl ChromSession {
             .ok_or_else(|| ChromEngineError::RunNotFound(target_id.clone()))?;
         run.column = column.clone();
         Ok(column)
+    }
+
+    /// Update classification/sample flags on a run so user-imported files can be tagged for
+    /// Chiral HPLC (`is_racemate`), Biologics SEC (`is_blank`, `timepoint_label`), Purification, or LC-MS.
+    pub fn set_run_metadata(
+        &self,
+        run_id: Option<&str>,
+        modality: Option<Modality>,
+        is_blank: Option<bool>,
+        is_racemate: Option<bool>,
+        timepoint_label: Option<Option<String>>,
+    ) -> Result<(), ChromEngineError> {
+        let mut guard = self
+            .inner
+            .write()
+            .map_err(|_| ChromEngineError::LockPoisoned)?;
+        let target_id = match run_id {
+            Some(id) => id.to_string(),
+            None => guard
+                .state
+                .active_run_id
+                .clone()
+                .ok_or(ChromEngineError::NoActiveRun)?,
+        };
+        let run = guard
+            .runs
+            .iter_mut()
+            .find(|r| r.id == target_id)
+            .ok_or(ChromEngineError::RunNotFound(target_id))?;
+        if let Some(m) = modality {
+            run.modality = m;
+        }
+        if let Some(b) = is_blank {
+            run.sample.is_blank = b;
+        }
+        if let Some(r) = is_racemate {
+            run.sample.is_racemate = r;
+        }
+        if let Some(tp) = timepoint_label {
+            run.sample.timepoint_label = tp;
+        }
+        Ok(())
+    }
+
+    /// Return whether an undo checkpoint is available.
+    pub fn can_undo(&self) -> Result<bool, ChromEngineError> {
+        let guard = self
+            .inner
+            .read()
+            .map_err(|_| ChromEngineError::LockPoisoned)?;
+        Ok(!guard.undo_stack.is_empty())
+    }
+
+    /// Return whether a redo checkpoint is available.
+    pub fn can_redo(&self) -> Result<bool, ChromEngineError> {
+        let guard = self
+            .inner
+            .read()
+            .map_err(|_| ChromEngineError::LockPoisoned)?;
+        Ok(!guard.redo_stack.is_empty())
     }
 
     /// Import a `pStash` construct JSON payload onto the active run without touching flow-cell pathlength.

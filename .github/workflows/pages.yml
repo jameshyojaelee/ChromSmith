@@ -1,0 +1,73 @@
+name: Deploy ChromSmith Portal (Site, Docs & Web Studio Preview)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/desktop/src/**'
+      - 'apps/desktop/index.html'
+      - 'apps/desktop/package.json'
+      - 'apps/desktop/vite.config.ts'
+      - 'packages/chrom-ui/src/**'
+      - 'docs/site/**'
+      - 'docs/benchmarks/*.png'
+      - 'docs/benchmarks/PUBLIC_VERIFICATION_VERDICT.json'
+      - 'docs/benchmarks/CHROM-100.json'
+      - 'scripts/build_portal.mjs'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build ChromSmith Portal
+    if: ${{ !github.event.repository.private || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies and build unified portal
+        env:
+          SITE_BASE: /ChromSmith/app/
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          pnpm build:portal
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist-portal
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

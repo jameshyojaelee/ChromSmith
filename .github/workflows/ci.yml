@@ -108,3 +108,6 @@ jobs:
         run: |
           pnpm --filter @chromsmith/desktop typecheck
           pnpm --filter @chromsmith/desktop build
+
+      - name: Run frontend unit tests
+        run: pnpm test:ui

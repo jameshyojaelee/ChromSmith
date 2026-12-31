@@ -1,0 +1,349 @@
+name: Release ChromSmith Desktop & CLI
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: '0'
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate-tag:
+    name: Validate Tag, Version Parity & Clean-Room IP
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Verify semver tag matches all 5 manifests
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "ERROR: Release tag '$TAG' must match vX.Y.Z semver format"
+            exit 1
+          fi
+          python3 - "$TAG" <<'PY'
+          import json
+          import pathlib
+          import re
+          import sys
+
+          tag = sys.argv[1]
+          expected = tag[1:]
+
+          def toml_ver(rel: str, section: str) -> str:
+              in_sec = False
+              for raw in pathlib.Path(rel).read_text(encoding="utf-8").splitlines():
+                  line = raw.strip()
+                  if line.startswith("[") and line.endswith("]"):
+                      in_sec = line == section
+                      continue
+                  if in_sec:
+                      m = re.match(r'^version\s*=\s*"([^"]+)"', line)
+                      if m:
+                          return m.group(1)
+              raise SystemExit(f"Could not find {section} version in {rel}")
+
+          versions = {
+              "Cargo.toml": toml_ver("Cargo.toml", "[workspace.package]"),
+              "apps/desktop/src-tauri/Cargo.toml": toml_ver("apps/desktop/src-tauri/Cargo.toml", "[package]"),
+              "apps/desktop/src-tauri/tauri.conf.json": json.loads(pathlib.Path("apps/desktop/src-tauri/tauri.conf.json").read_text(encoding="utf-8"))["version"],
+              "package.json": json.loads(pathlib.Path("package.json").read_text(encoding="utf-8"))["version"],
+              "apps/desktop/package.json": json.loads(pathlib.Path("apps/desktop/package.json").read_text(encoding="utf-8"))["version"],
+          }
+          mismatches = {k: v for k, v in versions.items() if v != expected}
+          if mismatches:
+              raise SystemExit(f"Version mismatch for tag '{tag}' (expected '{expected}'): {mismatches}")
+          print(f"Verified version parity ({expected}) across all 5 manifests for {tag}")
+          PY
+
+      - name: Enforce Clean-Room Trademark & IP Gate
+        run: |
+          python3 - <<'PY'
+          import base64, re, subprocess, sys
+
+          pattern_str = base64.b64decode(
+              "VU5JQ09STnxBS1RBfEVtcG93ZXJ8Q2hyb21lbGVvbnxDaGVtU3RhdGlvbnxPcGVuQ2hyb218Q2hlbURyYXd8TWVzdFJlTm92YXxNbm92YXxTY2lGaW5kZXJ8UmVheHlzfEFzdG9u"
+          ).decode("utf-8")
+          rx = re.compile(rf"\b(?:{pattern_str})\b", re.IGNORECASE)
+          files = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          hits = []
+          for f in files:
+              try:
+                  with open(f, "r", encoding="utf-8", errors="ignore") as fh:
+                      for lineno, line in enumerate(fh, 1):
+                          if rx.search(line):
+                              hits.append(f"{f}:{lineno}")
+              except OSError:
+                  continue
+          if hits:
+              print("Clean-Room IP gate FAILED at:", ", ".join(hits), file=sys.stderr)
+              sys.exit(1)
+          print(f"Clean-Room IP gate PASSED ({len(files)} tracked files scanned, 0 hits)")
+          PY
+
+  build-desktop:
+    name: Build Desktop (${{ matrix.label }})
+    needs: [validate-tag]
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            bundles: dmg
+          - label: macOS-x64
+            os: macos-15-intel
+            target: x86_64-apple-darwin
+            bundles: dmg
+          - label: Windows-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bundles: nsis,msi
+          - label: Linux-x64
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            bundles: deb,appimage
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev patchelf \
+            libfuse2 xdg-utils
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+
+      - name: Install JS dependencies & build frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter @chromsmith/desktop build
+
+      - name: Build Tauri v2 desktop bundle
+        working-directory: apps/desktop
+        env:
+          NO_STRIP: 'true'
+        run: pnpm dlx @tauri-apps/cli@2 build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} -- --locked
+
+      - name: Stage normalized release assets (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          BUNDLE="apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle"
+          if [ "${{ matrix.label }}" = "macOS-arm64" ]; then
+            cp "$BUNDLE"/dmg/*.dmg release-assets/ChromSmith-macOS-arm64.dmg
+          elif [ "${{ matrix.label }}" = "macOS-x64" ]; then
+            cp "$BUNDLE"/dmg/*.dmg release-assets/ChromSmith-macOS-x64.dmg
+          elif [ "${{ matrix.label }}" = "Linux-x64" ]; then
+            cp "$BUNDLE"/deb/*.deb release-assets/ChromSmith-Linux-x64.deb
+            cp "$BUNDLE"/appimage/*.AppImage release-assets/ChromSmith-Linux-x64.AppImage
+          fi
+          ls -lh release-assets/
+
+      - name: Stage normalized release assets (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          $bundle = "apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle"
+          $nsis = @(Get-Item "$bundle/nsis/*-setup.exe" -ErrorAction Stop)
+          if ($nsis.Count -ne 1) {
+            throw "Expected exactly 1 NSIS installer, found $($nsis.Count)"
+          }
+          Copy-Item $nsis[0].FullName "release-assets/ChromSmith-Windows-x64-Setup.exe"
+          $msi = @(Get-Item "$bundle/msi/*.msi" -ErrorAction Stop)
+          if ($msi.Count -ne 1) {
+            throw "Expected exactly 1 MSI installer, found $($msi.Count)"
+          }
+          Copy-Item $msi[0].FullName "release-assets/ChromSmith-Windows-x64.msi"
+          Get-ChildItem release-assets
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.label }}
+          path: release-assets/*
+
+  build-cli-linux:
+    name: Build CLI (Linux x64 manylinux_2_28)
+    needs: [validate-tag]
+    timeout-minutes: 25
+    runs-on: ubuntu-22.04
+    container:
+      image: quay.io/pypa/manylinux_2_28_x86_64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Configure git safe directory
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Expose Rust toolchain on container PATH
+        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - uses: swatinem/rust-cache@v2
+
+      - name: Build release chromsmith CLI binary (glibc <= 2.28)
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p chrom-cli --bin chromsmith
+          STAGE="cli-dist/chromsmith-x86_64-unknown-linux-gnu"
+          mkdir -p "$STAGE" release-assets
+          cp target/release/chromsmith LICENSE README.md "$STAGE/"
+          tar -czf release-assets/chromsmith-x86_64-unknown-linux-gnu.tar.gz -C cli-dist chromsmith-x86_64-unknown-linux-gnu
+          ls -lh release-assets/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-linux-x64
+          path: release-assets/*
+
+  build-cli:
+    name: Build CLI (${{ matrix.label }})
+    needs: [validate-tag]
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+          - label: macOS-x64
+            os: macos-15-intel
+            target: x86_64-apple-darwin
+          - label: Windows-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: swatinem/rust-cache@v2
+
+      - name: Build release chromsmith CLI binary (${{ matrix.target }})
+        run: cargo build --release --locked --target ${{ matrix.target }} -p chrom-cli --bin chromsmith
+
+      - name: Package CLI archive (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          STAGE="cli-dist/chromsmith-${{ matrix.target }}"
+          mkdir -p "$STAGE" release-assets
+          cp "target/${{ matrix.target }}/release/chromsmith" LICENSE README.md "$STAGE/"
+          tar -czf "release-assets/chromsmith-${{ matrix.target }}.tar.gz" -C cli-dist "chromsmith-${{ matrix.target }}"
+          ls -lh release-assets/
+
+      - name: Package CLI archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $stage = "cli-dist/chromsmith-${{ matrix.target }}"
+          New-Item -ItemType Directory -Force -Path $stage, release-assets | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/chromsmith.exe" "$stage/"
+          Copy-Item LICENSE, README.md "$stage/"
+          Compress-Archive -Path $stage -DestinationPath "release-assets/chromsmith-${{ matrix.target }}.zip" -Force
+          Get-ChildItem release-assets
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-${{ matrix.label }}
+          path: release-assets/*
+
+  publish:
+    name: Publish GitHub Release
+    needs: [validate-tag, build-desktop, build-cli-linux, build-cli]
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: all-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: all-assets
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          TARGET_SHA="$(git rev-parse HEAD)"
+          if [ -f docs/RELEASE_NOTES.md ] && grep -qE "^## .*${TAG}([^0-9A-Za-z.-]|$)|^# .*${TAG}([^0-9A-Za-z.-]|$)" docs/RELEASE_NOTES.md; then
+            gh release create "$TAG" all-assets/* \
+              --target "$TARGET_SHA" \
+              --title "ChromSmith $TAG" \
+              --notes-file docs/RELEASE_NOTES.md \
+              --latest
+          else
+            gh release create "$TAG" all-assets/* \
+              --target "$TARGET_SHA" \
+              --title "ChromSmith $TAG" \
+              --generate-notes \
+              --latest
+          fi

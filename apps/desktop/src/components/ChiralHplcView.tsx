@@ -11,6 +11,7 @@ import {
 } from "@chromsmith/ui";
 import {
   analyzeChiralEe,
+  exportFigureDialog,
   exportHandoff,
   getRun,
   loadDemo,
@@ -94,6 +95,14 @@ export const ChiralHplcView: React.FC<ChiralHplcViewProps> = ({
       bundle,
       typeof bundle.payload === "string" ? bundle.payload : undefined
     );
+  };
+
+  const handleExportPdf = async () => {
+    try {
+      await exportFigureDialog("chiral", "pdf", { autoTangentSkim });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const racTrace: CanvasTrace | undefined = useMemo(() => {
@@ -186,6 +195,13 @@ export const ChiralHplcView: React.FC<ChiralHplcViewProps> = ({
               onClick={() => void handleLoadChiralDemo()}
             >
               Reload Demo
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void handleExportPdf()}
+            >
+              Export PDF
             </button>
             <button
               type="button"

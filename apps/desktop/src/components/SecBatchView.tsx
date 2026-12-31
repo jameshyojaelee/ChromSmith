@@ -11,11 +11,13 @@ import {
 } from "@chromsmith/ui";
 import {
   analyzeSecOverlay,
+  exportFigureDialog,
   exportHandoff,
   fitWlsCalibration,
   getRun,
   loadDemo,
 } from "../ipc/client";
+import type { SecOverlayConfig } from "@chromsmith/ui";
 import { DEFAULT_WLS_LEVELS } from "../ipc/browserDemoEngine";
 
 interface SecBatchViewProps {
@@ -46,6 +48,15 @@ export const SecBatchView: React.FC<SecBatchViewProps> = ({
   const [calibWls, setCalibWls] = useState<CalibrationResult | null>(null);
   const [calibOls, setCalibOls] = useState<CalibrationResult | null>(null);
   const [subtractBlankView, setSubtractBlankView] = useState(true);
+  const [showWindowEditor, setShowWindowEditor] = useState(false);
+  const [secConfig, setSecConfig] = useState<SecOverlayConfig>({
+    hmw_window: [5.5, 7.3],
+    monomer_window: [7.3, 9.2],
+    lmw_window: [9.2, 11.2],
+    excipient_mask_window: [11.2, 14.0],
+    recovery_alert_threshold_pct: 90.0,
+  });
+  const [secError, setSecError] = useState<string | null>(null);
 
   const secSummaries = snapshot.runs.filter(
     (r) => r.modality === "biologics_sec" && !r.isBlank
@@ -80,19 +91,26 @@ export const SecBatchView: React.FC<SecBatchViewProps> = ({
     Promise.all([
       Promise.all(secSummaries.map((s) => getRun(s.id))),
       blankSummary ? getRun(blankSummary.id) : Promise.resolve(null),
-      analyzeSecOverlay(),
-    ]).then(([loaded, blankRun, overlay]) => {
-      if (!cancelled) {
-        const clean = loaded.filter((r): r is ChromRun => r !== null);
-        if (blankRun) clean.push(blankRun);
-        setSecRuns(clean);
-        setSecResult(overlay);
-      }
-    });
+      analyzeSecOverlay(secConfig),
+    ])
+      .then(([loaded, blankRun, overlay]) => {
+        if (!cancelled) {
+          const clean = loaded.filter((r): r is ChromRun => r !== null);
+          if (blankRun) clean.push(blankRun);
+          setSecRuns(clean);
+          setSecResult(overlay);
+          setSecError(null);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setSecError(err instanceof Error ? err.message : String(err));
+        }
+      });
     return () => {
       cancelled = true;
     };
-  }, [secSummaries.length, blankSummary?.id]);
+  }, [secSummaries.length, blankSummary?.id, JSON.stringify(secConfig)]);
 
   const handleLoadSecDemo = async () => {
     const snap = await loadDemo("igg_sec_6run_stress");
@@ -100,17 +118,26 @@ export const SecBatchView: React.FC<SecBatchViewProps> = ({
   };
 
   const handleSendSigCurve = async () => {
-    const bundle = await exportHandoff("sigcurve");
+    const bundle = await exportHandoff("sigcurve", { secConfig });
     onOpenHandoff("OSI Handoff v2 → SigCurve (SEC Replicate Kinetics)", bundle);
   };
 
   const handleSendFigsmith = async () => {
-    const bundle = await exportHandoff("figsmith", { figureKind: "sec" });
+    const bundle = await exportHandoff("figsmith", { figureKind: "sec", secConfig });
     onOpenHandoff(
       "OSI Handoff v2 → FigSmith (Biologics SEC Overlay)",
       bundle,
       typeof bundle.payload === "string" ? bundle.payload : undefined
     );
+  };
+
+  const handleExportPdf = async () => {
+    try {
+      const saved = await exportFigureDialog("sec", "pdf", { secConfig });
+      if (saved) setSecError(null);
+    } catch (err) {
+      setSecError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const blankY = useMemo(
@@ -141,16 +168,38 @@ export const SecBatchView: React.FC<SecBatchViewProps> = ({
   }, [secRuns, subtractBlankView, blankY]);
 
   const windows: CanvasWindowHighlight[] = [
-    { id: "hmw", label: "HMW", startX: 5.5, endX: 7.3, color: "rgba(220, 38, 38, 0.08)" },
-    { id: "mono", label: "Monomer", startX: 7.3, endX: 9.2, color: "rgba(31, 78, 121, 0.08)" },
-    { id: "lmw", label: "LMW", startX: 9.2, endX: 11.2, color: "rgba(217, 119, 6, 0.08)" },
     {
-      id: "excip",
-      label: "Formulation Excipient Mask (His/PS80)",
-      startX: 11.2,
-      endX: 14.0,
-      color: "rgba(100, 116, 139, 0.14)",
+      id: "hmw",
+      label: "HMW",
+      startX: secConfig.hmw_window[0],
+      endX: secConfig.hmw_window[1],
+      color: "rgba(220, 38, 38, 0.08)",
     },
+    {
+      id: "mono",
+      label: "Monomer",
+      startX: secConfig.monomer_window[0],
+      endX: secConfig.monomer_window[1],
+      color: "rgba(31, 78, 121, 0.08)",
+    },
+    {
+      id: "lmw",
+      label: "LMW",
+      startX: secConfig.lmw_window[0],
+      endX: secConfig.lmw_window[1],
+      color: "rgba(217, 119, 6, 0.08)",
+    },
+    ...(secConfig.excipient_mask_window
+      ? [
+          {
+            id: "excip",
+            label: "Formulation Excipient Mask",
+            startX: secConfig.excipient_mask_window[0],
+            endX: secConfig.excipient_mask_window[1],
+            color: "rgba(100, 116, 139, 0.14)",
+          },
+        ]
+      : []),
   ];
 
   const flaggedRuns = secResult?.runs.filter((r) => r.insoluble_frit_loss_flag) ?? [];
@@ -180,6 +229,14 @@ export const SecBatchView: React.FC<SecBatchViewProps> = ({
               type="button"
               className="btn btn-sm"
               disabled={!secResult}
+              onClick={() => void handleExportPdf()}
+            >
+              Export PDF
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={!secResult}
               onClick={() => void handleSendSigCurve()}
             >
               Send Replicate Kinetics to SigCurve
@@ -195,9 +252,22 @@ export const SecBatchView: React.FC<SecBatchViewProps> = ({
           </div>
         </div>
 
+        {secError && (
+          <div className="alert-banner alert-danger" style={{ marginBottom: 10 }}>
+            {secError}
+          </div>
+        )}
+
         {secResult ? (
           <>
             <div className="controls-row" style={{ marginBottom: 10 }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setShowWindowEditor((v) => !v)}
+              >
+                {showWindowEditor ? "Hide SEC Windows" : "Edit SEC Windows"}
+              </button>
               <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12 }}>
                 <input
                   type="checkbox"
@@ -210,13 +280,84 @@ export const SecBatchView: React.FC<SecBatchViewProps> = ({
               {flaggedRuns.length > 0 ? (
                 <span className="pill pill-danger">
                   ⚠ Total Area Recovery Alert ({flaggedRuns[0].timepoint_label}:{" "}
-                  {flaggedRuns[0].total_area_recovery_pct.toFixed(1)}% &lt; 90% — Insoluble Frit
+                  {flaggedRuns[0].total_area_recovery_pct.toFixed(1)}% &lt;{" "}
+                  {secConfig.recovery_alert_threshold_pct.toFixed(0)}% — Insoluble Frit
                   Precipitation)
                 </span>
               ) : (
-                <span className="pill pill-ok">All Runs Recovery ≥ 90% vs. T0</span>
+                <span className="pill pill-ok">
+                  All Runs Recovery ≥ {secConfig.recovery_alert_threshold_pct.toFixed(0)}% vs. T0
+                </span>
               )}
             </div>
+
+            {showWindowEditor && (
+              <div
+                className="controls-row"
+                style={{
+                  marginBottom: 10,
+                  padding: "8px 10px",
+                  borderRadius: 8,
+                  background: "var(--bg-panel)",
+                  border: "1px solid var(--border-subtle)",
+                }}
+              >
+                {(
+                  [
+                    ["hmw_window", "HMW (min)"],
+                    ["monomer_window", "Monomer (min)"],
+                    ["lmw_window", "LMW (min)"],
+                  ] as const
+                ).map(([key, label]) => (
+                  <div key={key} className="field">
+                    <span>{label}</span>
+                    <div style={{ display: "flex", gap: 4 }}>
+                      <input
+                        type="number"
+                        step="0.1"
+                        style={{ width: 62 }}
+                        value={secConfig[key][0]}
+                        onChange={(e) =>
+                          setSecConfig((c) => ({
+                            ...c,
+                            [key]: [Number(e.target.value), c[key][1]],
+                          }))
+                        }
+                      />
+                      <input
+                        type="number"
+                        step="0.1"
+                        style={{ width: 62 }}
+                        value={secConfig[key][1]}
+                        onChange={(e) =>
+                          setSecConfig((c) => ({
+                            ...c,
+                            [key]: [c[key][0], Number(e.target.value)],
+                          }))
+                        }
+                      />
+                    </div>
+                  </div>
+                ))}
+                <label className="field">
+                  <span>Recovery Alert (%)</span>
+                  <input
+                    type="number"
+                    step="1"
+                    min="10"
+                    max="100"
+                    style={{ width: 72 }}
+                    value={secConfig.recovery_alert_threshold_pct}
+                    onChange={(e) =>
+                      setSecConfig((c) => ({
+                        ...c,
+                        recovery_alert_threshold_pct: Number(e.target.value),
+                      }))
+                    }
+                  />
+                </label>
+              </div>
+            )}
 
             <ChromCanvas
               traces={traces}

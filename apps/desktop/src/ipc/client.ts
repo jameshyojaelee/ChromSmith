@@ -11,6 +11,7 @@ import type {
   DemoDescriptor,
   DesktopSnapshotDto,
   MethodConvention,
+  Modality,
   PdaHomogeneityResult,
   PoolYieldReportDto,
   SecOverlayConfig,
@@ -98,6 +99,95 @@ export async function setActiveRun(runId: string): Promise<DesktopSnapshotDto> {
     return invoke<DesktopSnapshotDto>("chrom_set_active_run", { runId });
   }
   return browserDemoEngine.setActiveRun(runId);
+}
+
+export async function undo(): Promise<DesktopSnapshotDto> {
+  if (isTauriRuntime()) {
+    return invoke<DesktopSnapshotDto>("chrom_undo");
+  }
+  return browserDemoEngine.undo();
+}
+
+export async function redo(): Promise<DesktopSnapshotDto> {
+  if (isTauriRuntime()) {
+    return invoke<DesktopSnapshotDto>("chrom_redo");
+  }
+  return browserDemoEngine.redo();
+}
+
+export async function setRunMetadata(params: {
+  runId?: string;
+  modality?: Modality;
+  isBlank?: boolean;
+  isRacemate?: boolean;
+  timepointLabel?: string | null;
+}): Promise<DesktopSnapshotDto> {
+  if (isTauriRuntime()) {
+    return invoke<DesktopSnapshotDto>("chrom_set_run_metadata", {
+      runId: params.runId ?? null,
+      modality: params.modality ?? null,
+      isBlank: params.isBlank ?? null,
+      isRacemate: params.isRacemate ?? null,
+      timepointLabel: params.timepointLabel === undefined ? null : params.timepointLabel,
+    });
+  }
+  return browserDemoEngine.setRunMetadata(params);
+}
+
+function triggerBrowserDownload(content: string, fileName: string, mimeType: string): void {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = fileName;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+export async function pickAndOpenFile(): Promise<DesktopSnapshotDto | null> {
+  if (isTauriRuntime()) {
+    return invoke<DesktopSnapshotDto | null>("chrom_pick_and_open_file");
+  }
+  throw new Error(
+    "Native file dialog requires the ChromSmith Desktop app. Use the built-in demos in browser preview mode."
+  );
+}
+
+export async function saveArchiveDialog(
+  format: "chromz" | "chrom" = "chromz"
+): Promise<string | null> {
+  if (isTauriRuntime()) {
+    return invoke<string | null>("chrom_save_archive_dialog", { format });
+  }
+  const json = browserDemoEngine.exportArchiveJson();
+  const snap = browserDemoEngine.getSnapshot();
+  const fname = `${snap.activeRun?.id ?? "chromsmith_run"}.chrom`;
+  triggerBrowserDownload(json, fname, "application/json");
+  return fname;
+}
+
+export async function exportFigureDialog(
+  kind: "purification" | "chiral" | "sec",
+  format: "pdf" | "svg",
+  options?: { autoTangentSkim?: boolean; secConfig?: SecOverlayConfig }
+): Promise<string | null> {
+  if (isTauriRuntime()) {
+    return invoke<string | null>("chrom_export_figure_dialog", {
+      kind,
+      format,
+      autoTangentSkim: options?.autoTangentSkim ?? null,
+      secConfig: options?.secConfig ?? null,
+    });
+  }
+  if (format === "svg") {
+    const svg = browserDemoEngine.renderSvg(kind);
+    const fname = `chromsmith_${kind}_figure.svg`;
+    triggerBrowserDownload(svg, fname, "image/svg+xml");
+    return fname;
+  }
+  throw new Error(
+    "Vector PDF 1.4 export is generated natively by the pure-Rust engine in the ChromSmith Desktop app (or via `chromsmith export-svg --pdf`). Use SVG export in browser preview mode."
+  );
 }
 
 export async function queryViewport(

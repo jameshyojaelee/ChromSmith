@@ -9,6 +9,7 @@ import {
 } from "@chromsmith/ui";
 import {
   computePoolYield,
+  exportFigureDialog,
   exportHandoff,
   importPstash,
   loadDemo,
@@ -17,6 +18,7 @@ import {
   setDelayVolume,
   setPoolFractions,
 } from "../ipc/client";
+import type { SecStandardPoint } from "@chromsmith/ui";
 import { DEMO_PSTASH_JSON } from "../ipc/browserDemoEngine";
 
 interface PurificationViewProps {
@@ -40,6 +42,13 @@ export const PurificationView: React.FC<PurificationViewProps> = ({
   const [guardError, setGuardError] = useState<string | null>(null);
   const [pstashNotice, setPstashNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [showSecStds, setShowSecStds] = useState(false);
+  const [secStdText, setSecStdText] = useState(
+    "Thyroglobulin, 8.2, 669\nAldolase, 11.4, 158\nOvalbumin, 14.3, 44\nRNase A, 17.5, 13.7"
+  );
+  const [customSecStandards, setCustomSecStandards] = useState<SecStandardPoint[] | null>(
+    null
+  );
 
   const delayMl = snapshot.snapshot.delay_volume_ml;
   const selectedFractions = snapshot.snapshot.selected_pool_fractions;
@@ -52,7 +61,9 @@ export const PurificationView: React.FC<PurificationViewProps> = ({
       return;
     }
     let cancelled = false;
-    computePoolYield()
+    computePoolYield(
+      customSecStandards ? { secStandards: customSecStandards } : undefined
+    )
       .then((res) => {
         if (!cancelled) {
           setPoolReport(res);
@@ -76,6 +87,7 @@ export const PurificationView: React.FC<PurificationViewProps> = ({
     run?.column.column_volume_ml,
     run?.column.extinction_coeff_m_inv_cm_inv,
     run?.column.molecular_weight_da,
+    customSecStandards,
   ]);
 
   const cvMl = run?.column.column_volume_ml ?? null;
@@ -197,6 +209,36 @@ export const PurificationView: React.FC<PurificationViewProps> = ({
     );
   };
 
+  const handleExportPdf = async () => {
+    try {
+      const saved = await exportFigureDialog("purification", "pdf");
+      if (saved) setPstashNotice(`Exported Vector PDF: ${saved}`);
+    } catch (err) {
+      setGuardError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleApplySecStandards = () => {
+    const parsed: SecStandardPoint[] = [];
+    for (const line of secStdText.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      const parts = trimmed.split(",").map((s) => s.trim());
+      if (parts.length !== 3) continue;
+      const ve = Number(parts[1]);
+      const mw = Number(parts[2]);
+      if (Number.isFinite(ve) && ve > 0 && Number.isFinite(mw) && mw > 0) {
+        parsed.push({ name: parts[0], elution_volume_ml: ve, molecular_weight_kda: mw });
+      }
+    }
+    if (parsed.length >= 2) {
+      setCustomSecStandards(parsed);
+      setPstashNotice(`Applied ${parsed.length} custom SEC MW calibration standards.`);
+    } else {
+      setGuardError("SEC calibration requires at least 2 valid lines: Name, Ve_mL, MW_kDa");
+    }
+  };
+
   const handleSendFigsmith = async () => {
     const bundle = await exportHandoff("figsmith", { figureKind: "purification" });
     onOpenHandoff(
@@ -268,7 +310,14 @@ export const PurificationView: React.FC<PurificationViewProps> = ({
               className="btn btn-sm"
               onClick={() => void handleExportSvg()}
             >
-              Export Figure-1A SVG
+              Export SVG
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void handleExportPdf()}
+            >
+              Export PDF
             </button>
             <button
               type="button"
@@ -467,6 +516,46 @@ export const PurificationView: React.FC<PurificationViewProps> = ({
             <strong>Hard Refusal Triggered:</strong> {guardError}
           </div>
         )}
+
+        <div style={{ marginTop: 10 }}>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => setShowSecStds((v) => !v)}
+          >
+            {showSecStds ? "Hide SEC MW Standards" : "Edit SEC MW Standards"}
+          </button>
+          {showSecStds && (
+            <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 6 }}>
+              <label className="field">
+                <span>Standards (one per line: Name, Elution Volume mL, MW kDa)</span>
+                <textarea
+                  rows={4}
+                  value={secStdText}
+                  onChange={(e) => setSecStdText(e.target.value)}
+                />
+              </label>
+              <div className="controls-row">
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={handleApplySecStandards}
+                >
+                  Apply Standards
+                </button>
+                {customSecStandards && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setCustomSecStandards(null)}
+                  >
+                    Clear Custom Standards
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Live Beer-Lambert Yield, A260/A280 Purity & SEC Apparent Globular MW */}

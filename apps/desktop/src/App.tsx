@@ -5,13 +5,20 @@ import {
   type DesktopSnapshotDto,
 } from "@chromsmith/ui";
 import {
+  exportFigureDialog,
   getSnapshot,
   isTauriRuntime,
   listDemos,
   loadDemo,
   openFilePath,
+  pickAndOpenFile,
+  redo,
+  saveArchiveDialog,
   setActiveRun,
+  setRunMetadata,
+  undo,
 } from "./ipc/client";
+import type { Modality } from "@chromsmith/ui";
 import { PurificationView } from "./components/PurificationView";
 import { ChiralHplcView } from "./components/ChiralHplcView";
 import { SecBatchView } from "./components/SecBatchView";
@@ -31,6 +38,7 @@ export const App: React.FC = () => {
   const [leftWidth, setLeftWidth] = useState(258);
   const [rightWidth, setRightWidth] = useState(318);
   const [fileAlert, setFileAlert] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [handoffModal, setHandoffModal] = useState<{
     title: string;
     data: Record<string, unknown>;
@@ -104,6 +112,90 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const handleOpenDialog = useCallback(async () => {
+    try {
+      const snap = await pickAndOpenFile();
+      if (!snap) return;
+      setSnapshot(snap);
+      setFileAlert(null);
+      setStatusNotice(`Opened ${snap.activeRun?.title ?? "run"}`);
+      if (snap.activeRun?.modality === "lc_ms") setTab("pda");
+      else if (snap.activeRun?.modality === "chiral_hplc") setTab("chiral");
+      else if (snap.activeRun?.modality === "biologics_sec") setTab("sec");
+      else setTab("purification");
+    } catch (err) {
+      setFileAlert(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  const handleSaveArchive = useCallback(async () => {
+    try {
+      const saved = await saveArchiveDialog("chromz");
+      if (saved) {
+        setFileAlert(null);
+        setStatusNotice(`Saved archive: ${saved}`);
+      }
+    } catch (err) {
+      setFileAlert(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  const handleExportPdf = useCallback(async () => {
+    const kind = tab === "chiral" ? "chiral" : tab === "sec" ? "sec" : "purification";
+    try {
+      const saved = await exportFigureDialog(kind, "pdf");
+      if (saved) {
+        setFileAlert(null);
+        setStatusNotice(`Exported PDF: ${saved}`);
+      }
+    } catch (err) {
+      setFileAlert(err instanceof Error ? err.message : String(err));
+    }
+  }, [tab]);
+
+  const handleUndo = useCallback(async () => {
+    const snap = await undo();
+    setSnapshot(snap);
+  }, []);
+
+  const handleRedo = useCallback(async () => {
+    const snap = await redo();
+    setSnapshot(snap);
+  }, []);
+
+  // Global keyboard shortcuts (Cmd/Ctrl + O, S, Z, Shift+Z)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (!(e.metaKey || e.ctrlKey)) return;
+      const key = e.key.toLowerCase();
+      if (key === "o") {
+        e.preventDefault();
+        void handleOpenDialog();
+      } else if (key === "s") {
+        e.preventDefault();
+        void handleSaveArchive();
+      } else if (key === "z" && !e.shiftKey) {
+        e.preventDefault();
+        void handleUndo();
+      } else if (key === "z" && e.shiftKey) {
+        e.preventDefault();
+        void handleRedo();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleOpenDialog, handleSaveArchive, handleUndo, handleRedo]);
+
   const activeContextSummary = useMemo(() => {
     if (!snapshot?.activeRun) return "No active run loaded.";
     const r = snapshot.activeRun;
@@ -162,6 +254,50 @@ export const App: React.FC = () => {
           <button
             type="button"
             className="btn btn-sm"
+            title="Open chromatogram (Cmd/Ctrl+O)"
+            onClick={() => void handleOpenDialog()}
+          >
+            Open
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            title="Save .chromz archive (Cmd/Ctrl+S)"
+            disabled={!snapshot?.activeRun}
+            onClick={() => void handleSaveArchive()}
+          >
+            Save
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            title="Export Vector PDF 1.4"
+            disabled={!snapshot?.activeRun}
+            onClick={() => void handleExportPdf()}
+          >
+            PDF
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            title="Undo (Cmd/Ctrl+Z)"
+            disabled={!snapshot?.canUndo}
+            onClick={() => void handleUndo()}
+          >
+            ↶
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            title="Redo (Cmd/Ctrl+Shift+Z)"
+            disabled={!snapshot?.canRedo}
+            onClick={() => void handleRedo()}
+          >
+            ↷
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
             onClick={() => setDarkMode((v) => !v)}
           >
             {darkMode ? "☀ Light" : "☾ Dark"}
@@ -171,7 +307,7 @@ export const App: React.FC = () => {
             className={`btn btn-sm ${aiOpen ? "btn-primary" : ""}`}
             onClick={() => setAiOpen((v) => !v)}
           >
-            {aiOpen ? "Hide AI Copilot" : "Open AI Copilot"}
+            {aiOpen ? "Hide AI" : "AI Copilot"}
           </button>
         </div>
       </header>
@@ -221,6 +357,70 @@ export const App: React.FC = () => {
             </div>
           </div>
 
+          {snapshot?.activeRun && (
+            <div
+              style={{
+                padding: 9,
+                borderRadius: 8,
+                border: "1px solid var(--border-subtle)",
+                background: "var(--bg-elevated)",
+                display: "flex",
+                flexDirection: "column",
+                gap: 6,
+              }}
+            >
+              <div className="section-label" style={{ marginBottom: 0 }}>
+                Active Run Metadata
+              </div>
+              <label className="field">
+                <span>Modality</span>
+                <select
+                  value={snapshot.activeRun.modality}
+                  onChange={(e) =>
+                    void setRunMetadata({
+                      runId: snapshot.activeRun!.id,
+                      modality: e.target.value as Modality,
+                    }).then(setSnapshot)
+                  }
+                >
+                  <option value="purification">Purification</option>
+                  <option value="analytical_hplc">Analytical HPLC</option>
+                  <option value="chiral_hplc">Chiral HPLC</option>
+                  <option value="biologics_sec">Biologics SEC</option>
+                  <option value="lc_ms">LC-MS / PDA</option>
+                </select>
+              </label>
+              <div style={{ display: "flex", gap: 10, fontSize: 11.5 }}>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                  <input
+                    type="checkbox"
+                    checked={snapshot.activeRun.sample.is_blank}
+                    onChange={(e) =>
+                      void setRunMetadata({
+                        runId: snapshot.activeRun!.id,
+                        isBlank: e.target.checked,
+                      }).then(setSnapshot)
+                    }
+                  />
+                  Blank
+                </label>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                  <input
+                    type="checkbox"
+                    checked={snapshot.activeRun.sample.is_racemate}
+                    onChange={(e) =>
+                      void setRunMetadata({
+                        runId: snapshot.activeRun!.id,
+                        isRacemate: e.target.checked,
+                      }).then(setSnapshot)
+                    }
+                  />
+                  Racemate
+                </label>
+              </div>
+            </div>
+          )}
+
           <div
             style={{
               marginTop: "auto",
@@ -250,6 +450,21 @@ export const App: React.FC = () => {
 
         {/* Center Active Studio Viewport */}
         <main className="workspace-center">
+          {statusNotice && (
+            <div className="alert-banner alert-ok">
+              <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                <span>{statusNotice}</span>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setStatusNotice(null)}
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
+
           {fileAlert && (
             <div className="alert-banner alert-warn">
               <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>

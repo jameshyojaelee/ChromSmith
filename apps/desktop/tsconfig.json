@@ -3,5 +3,6 @@
   "compilerOptions": {
     "baseUrl": "."
   },
-  "include": ["src", "../../packages/chrom-ui/src"]
+  "include": ["src", "../../packages/chrom-ui/src"],
+  "exclude": ["src/**/*.test.ts"]
 }

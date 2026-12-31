@@ -20,7 +20,8 @@ use chrom_io::{
 };
 use chrom_model::{ArchiveLimits, ChromArchive, ChromRun, ColumnMetadata, Modality, POSTURE_NOTICE};
 use chrom_render::{
-    render_chiral_butterfly, render_purification_figure_1a, render_sec_stress_overlay,
+    render_chiral_butterfly, render_chiral_butterfly_pdf, render_purification_figure_1a,
+    render_purification_pdf, render_sec_overlay_pdf, render_sec_stress_overlay,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -52,6 +53,8 @@ pub struct DesktopSnapshotDto {
     pub runs: Vec<RunSummaryDto>,
     pub active_run: Option<ChromRun>,
     pub posture_notice: String,
+    pub can_undo: bool,
+    pub can_redo: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -124,44 +127,48 @@ fn build_snapshot(session: &ChromSession) -> Result<DesktopSnapshotDto, String> 
         })
         .collect();
     let active_run = session.active_run().ok();
+    let can_undo = session.can_undo().unwrap_or(false);
+    let can_redo = session.can_redo().unwrap_or(false);
     Ok(DesktopSnapshotDto {
         snapshot,
         runs,
         active_run,
         posture_notice: POSTURE_NOTICE.to_string(),
+        can_undo,
+        can_redo,
     })
 }
 
-#[tauri::command]
-pub fn chrom_list_demos() -> Vec<DemoDescriptor> {
-    list_demos()
+fn utc_now_iso() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let days = (secs / 86_400) as i64;
+    let sod = secs % 86_400;
+    let hour = sod / 3_600;
+    let min = (sod % 3_600) / 60;
+    let sec = sod % 60;
+    // Howard Hinnant's civil-from-days algorithm
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
 }
 
-#[tauri::command]
-pub fn chrom_load_demo(
-    state: State<'_, DesktopState>,
-    demo_slug: String,
-) -> Result<DesktopSnapshotDto, String> {
-    let id = DemoDatasetId::parse(&demo_slug).map_err(|e| e.to_string())?;
-    let loaded_ids = state.session.load_demo(id).map_err(|e| e.to_string())?;
-
-    // Set sensible initial defaults for purification & chiral demos
-    if id == DemoDatasetId::HisSecProteinPurification {
-        let bundle = demo_his_sec_protein_purification();
-        let _ = state.session.set_pool_fractions(bundle.recommended_pool_fractions);
-    } else if id == DemoDatasetId::ChiralRiderButterfly && loaded_ids.len() >= 2 {
-        let _ = state.session.set_active_run(&loaded_ids[1]);
-    }
-    build_snapshot(&state.session)
-}
-
-#[tauri::command]
-pub fn chrom_open_file(
-    state: State<'_, DesktopState>,
-    path: String,
+fn open_file_into_session(
+    session: &ChromSession,
+    path: &str,
     eic_targets: Option<Vec<(f64, f64)>>,
 ) -> Result<DesktopSnapshotDto, String> {
-    let pb = PathBuf::from(&path);
+    let pb = PathBuf::from(path);
     let limits = IoLimits::default();
     let ext = pb
         .extension()
@@ -169,7 +176,7 @@ pub fn chrom_open_file(
         .unwrap_or("")
         .to_ascii_lowercase();
 
-    // Honest refusal for closed vendor binaries (.raw, .wiff, .wiff2, .d)
+    // Honest refusal for closed vendor binaries (.raw, .wiff, .wiff2, .d, .lcd, .qgd, .ch, .baf, .tdf)
     ClosedVendorBridge::reject_if_closed_vendor(&pb, None).map_err(|e| e.to_string())?;
 
     let run: ChromRun = if ext == "mzml" {
@@ -225,10 +232,269 @@ pub fn chrom_open_file(
         }
     };
 
-    let id = state.session.add_run(run).map_err(|e| e.to_string())?;
+    let id = session.add_run(run).map_err(|e| e.to_string())?;
+    session.set_active_run(&id).map_err(|e| e.to_string())?;
+    build_snapshot(session)
+}
+
+fn sanitize_filename_stem(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('_');
+    if trimmed.is_empty() {
+        "chromsmith_run".to_string()
+    } else {
+        trimmed.chars().take(64).collect()
+    }
+}
+
+fn ensure_extension(path: PathBuf, required_ext: &str) -> PathBuf {
+    let current = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    if current.as_deref() == Some(required_ext) {
+        path
+    } else {
+        path.with_extension(required_ext)
+    }
+}
+
+#[tauri::command]
+pub fn chrom_list_demos() -> Vec<DemoDescriptor> {
+    list_demos()
+}
+
+#[tauri::command]
+pub fn chrom_load_demo(
+    state: State<'_, DesktopState>,
+    demo_slug: String,
+) -> Result<DesktopSnapshotDto, String> {
+    let id = DemoDatasetId::parse(&demo_slug).map_err(|e| e.to_string())?;
+    let loaded_ids = state.session.load_demo(id).map_err(|e| e.to_string())?;
+
+    // Set sensible initial defaults for purification & chiral demos
+    if id == DemoDatasetId::HisSecProteinPurification {
+        let bundle = demo_his_sec_protein_purification();
+        let _ = state.session.set_pool_fractions(bundle.recommended_pool_fractions);
+    } else if id == DemoDatasetId::ChiralRiderButterfly && loaded_ids.len() >= 2 {
+        let _ = state.session.set_active_run(&loaded_ids[1]);
+    }
+    build_snapshot(&state.session)
+}
+
+#[tauri::command]
+pub fn chrom_open_file(
+    state: State<'_, DesktopState>,
+    path: String,
+    eic_targets: Option<Vec<(f64, f64)>>,
+) -> Result<DesktopSnapshotDto, String> {
+    open_file_into_session(&state.session, &path, eic_targets)
+}
+
+#[tauri::command]
+pub fn chrom_pick_and_open_file(
+    state: State<'_, DesktopState>,
+) -> Result<Option<DesktopSnapshotDto>, String> {
+    let picked = rfd::FileDialog::new()
+        .set_title("Open Chromatography Data")
+        .add_filter(
+            "Chromatography Files",
+            &[
+                "chrom", "chromz", "mzML", "mzml", "cdf", "zip", "res", "csv", "tsv", "json",
+            ],
+        )
+        .add_filter("All Files", &["*"])
+        .pick_file();
+    let Some(path) = picked else {
+        return Ok(None);
+    };
+    let path_str = path
+        .to_str()
+        .ok_or_else(|| "selected path contains invalid UTF-8".to_string())?;
+    open_file_into_session(&state.session, path_str, None).map(Some)
+}
+
+#[tauri::command]
+pub fn chrom_save_archive_dialog(
+    state: State<'_, DesktopState>,
+    format: Option<String>,
+) -> Result<Option<String>, String> {
+    let active_run = state.session.active_run().map_err(|e| e.to_string())?;
+    let default_ext = match format
+        .as_deref()
+        .unwrap_or("chromz")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "chrom" => "chrom",
+        _ => "chromz",
+    };
+    let stem = sanitize_filename_stem(&active_run.id);
+    let picked = rfd::FileDialog::new()
+        .set_title("Save ChromSmith Archive")
+        .set_file_name(format!("{stem}.{default_ext}"))
+        .add_filter("ChromSmith Archive (.chromz)", &["chromz"])
+        .add_filter("ChromSmith Study JSON (.chrom)", &["chrom"])
+        .save_file();
+    let Some(raw_path) = picked else {
+        return Ok(None);
+    };
+
+    let chosen_ext = raw_path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .filter(|e| e == "chrom" || e == "chromz")
+        .unwrap_or_else(|| default_ext.to_string());
+    let out_path = ensure_extension(raw_path, &chosen_ext);
+    let archive = ChromArchive::new(active_run, utc_now_iso()).map_err(|e| e.to_string())?;
+
+    if chosen_ext == "chrom" {
+        let json = archive.to_chrom_json().map_err(|e| e.to_string())?;
+        fs::write(&out_path, json.as_bytes())
+            .map_err(|e| format!("failed saving {}: {e}", out_path.display()))?;
+    } else {
+        let bytes = archive.to_chromz_bytes().map_err(|e| e.to_string())?;
+        fs::write(&out_path, &bytes)
+            .map_err(|e| format!("failed saving {}: {e}", out_path.display()))?;
+    }
+    Ok(Some(out_path.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+pub fn chrom_export_figure_dialog(
+    state: State<'_, DesktopState>,
+    kind: String,
+    format: String,
+    auto_tangent_skim: Option<bool>,
+    sec_config: Option<SecOverlayConfig>,
+) -> Result<Option<String>, String> {
+    let norm_fmt = format.to_ascii_lowercase();
+    if norm_fmt != "pdf" && norm_fmt != "svg" {
+        return Err(format!("unsupported figure format '{format}' (expected pdf or svg)"));
+    }
+    let norm_kind = kind.to_ascii_lowercase();
+    let filter_label = if norm_fmt == "pdf" {
+        "Vector PDF 1.4 (.pdf)"
+    } else {
+        "Publication SVG (.svg)"
+    };
+    let default_name = format!("chromsmith_{}_{}.{}", sanitize_filename_stem(&norm_kind), "figure", norm_fmt);
+    let picked = rfd::FileDialog::new()
+        .set_title("Export Publication Figure")
+        .set_file_name(default_name)
+        .add_filter(filter_label, &[norm_fmt.as_str()])
+        .save_file();
+    let Some(raw_path) = picked else {
+        return Ok(None);
+    };
+    let out_path = ensure_extension(raw_path, &norm_fmt);
+
+    if norm_fmt == "svg" {
+        let svg = chrom_render_svg(
+            state,
+            Some(RenderSvgRequest {
+                kind: Some(norm_kind),
+                auto_tangent_skim,
+                sec_config,
+            }),
+        )?;
+        fs::write(&out_path, svg.as_bytes())
+            .map_err(|e| format!("failed writing {}: {e}", out_path.display()))?;
+        return Ok(Some(out_path.to_string_lossy().into_owned()));
+    }
+
+    let pdf_bytes = match norm_kind.as_str() {
+        "chiral" => {
+            let all_runs = state.session.all_runs().map_err(|e| e.to_string())?;
+            let snap = state.session.snapshot().map_err(|e| e.to_string())?;
+            let sample = all_runs
+                .iter()
+                .find(|r| r.modality == Modality::ChiralHplc && !r.sample.is_racemate)
+                .cloned()
+                .ok_or_else(|| "no chiral sample run loaded".to_string())?;
+            let racemate = all_runs.iter().find(|r| r.sample.is_racemate);
+            let skim = auto_tangent_skim.unwrap_or(true);
+            let res = analyze_chiral_ee(&sample, racemate, snap.convention, skim)
+                .map_err(|e| e.to_string())?;
+            render_chiral_butterfly_pdf(racemate, &sample, &res).map_err(|e| e.to_string())?
+        }
+        "sec" => {
+            let all_runs = state.session.all_runs().map_err(|e| e.to_string())?;
+            let blank = all_runs
+                .iter()
+                .find(|r| r.modality == Modality::BiologicsSec && r.sample.is_blank);
+            let samples: Vec<ChromRun> = all_runs
+                .iter()
+                .filter(|r| r.modality == Modality::BiologicsSec && !r.sample.is_blank)
+                .cloned()
+                .collect();
+            let cfg = resolve_sec_overlay_config(&samples, sec_config)?;
+            let res = analyze_sec_stress_overlay(&samples, blank, &cfg)
+                .map_err(|e| e.to_string())?;
+            render_sec_overlay_pdf(&samples, &res).map_err(|e| e.to_string())?
+        }
+        _ => {
+            let run = state.session.active_run().map_err(|e| e.to_string())?;
+            let snap = state.session.snapshot().map_err(|e| e.to_string())?;
+            let pool = if !snap.selected_pool_fractions.is_empty() {
+                compute_pool_yield(
+                    &run,
+                    &snap.selected_pool_fractions,
+                    snap.delay_volume_ml,
+                    None,
+                )
+                .ok()
+            } else {
+                None
+            };
+            render_purification_pdf(&run, pool.as_ref()).map_err(|e| e.to_string())?
+        }
+    };
+    fs::write(&out_path, &pdf_bytes)
+        .map_err(|e| format!("failed writing {}: {e}", out_path.display()))?;
+    Ok(Some(out_path.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+pub fn chrom_undo(state: State<'_, DesktopState>) -> Result<DesktopSnapshotDto, String> {
+    let _ = state.session.undo().map_err(|e| e.to_string())?;
+    build_snapshot(&state.session)
+}
+
+#[tauri::command]
+pub fn chrom_redo(state: State<'_, DesktopState>) -> Result<DesktopSnapshotDto, String> {
+    let _ = state.session.redo().map_err(|e| e.to_string())?;
+    build_snapshot(&state.session)
+}
+
+#[tauri::command]
+pub fn chrom_set_run_metadata(
+    state: State<'_, DesktopState>,
+    run_id: Option<String>,
+    modality: Option<Modality>,
+    is_blank: Option<bool>,
+    is_racemate: Option<bool>,
+    timepoint_label: Option<Option<String>>,
+) -> Result<DesktopSnapshotDto, String> {
     state
         .session
-        .set_active_run(&id)
+        .set_run_metadata(
+            run_id.as_deref(),
+            modality,
+            is_blank,
+            is_racemate,
+            timepoint_label,
+        )
         .map_err(|e| e.to_string())?;
     build_snapshot(&state.session)
 }

@@ -11,6 +11,7 @@ import {
   type DemoDescriptor,
   type DesktopSnapshotDto,
   type MethodConvention,
+  type Modality,
   type PdaHomogeneityResult,
   type PoolYieldReportDto,
   type PoolYieldResult,
@@ -559,9 +560,34 @@ class BrowserDemoEngine {
   private delayVolumeMl = 0.45;
   private selectedPoolFractions: string[] = ["C1", "C2", "C3", "C4"];
   private convention: MethodConvention = "usp621_harmonized";
+  private undoStack: Array<{
+    activeRunId: string | null;
+    delayVolumeMl: number;
+    selectedPoolFractions: string[];
+    convention: MethodConvention;
+  }> = [];
+  private redoStack: Array<{
+    activeRunId: string | null;
+    delayVolumeMl: number;
+    selectedPoolFractions: string[];
+    convention: MethodConvention;
+  }> = [];
 
   constructor() {
     this.loadDemo("his_sec_protein_purification");
+    this.undoStack = [];
+    this.redoStack = [];
+  }
+
+  private pushUndo() {
+    if (this.undoStack.length >= 128) this.undoStack.shift();
+    this.undoStack.push({
+      activeRunId: this.activeRunId,
+      delayVolumeMl: this.delayVolumeMl,
+      selectedPoolFractions: [...this.selectedPoolFractions],
+      convention: this.convention,
+    });
+    this.redoStack = [];
   }
 
   private addRun(run: ChromRun) {
@@ -591,6 +617,8 @@ class BrowserDemoEngine {
       })),
       activeRun: activeRun ? structuredClone(activeRun) : null,
       postureNotice: POSTURE_NOTICE,
+      canUndo: this.undoStack.length > 0,
+      canRedo: this.redoStack.length > 0,
     };
   }
 
@@ -605,6 +633,7 @@ class BrowserDemoEngine {
   setActiveRun(runId: string): DesktopSnapshotDto {
     const r = this.runs.find((item) => item.id === runId);
     if (r) {
+      this.pushUndo();
       this.activeRunId = r.id;
       this.delayVolumeMl = r.delay_config.uv_to_fraction_ml;
     }
@@ -612,6 +641,7 @@ class BrowserDemoEngine {
   }
 
   loadDemo(slug: string): DesktopSnapshotDto {
+    this.pushUndo();
     if (slug === "his_sec_protein_purification") {
       const r = buildPurificationDemo();
       this.addRun(r);
@@ -646,18 +676,91 @@ class BrowserDemoEngine {
   }
 
   setDelayVolume(delayMl: number): DesktopSnapshotDto {
+    this.pushUndo();
     this.delayVolumeMl = Math.max(0, delayMl);
     return this.getSnapshot();
   }
 
   setPoolFractions(ids: string[]): DesktopSnapshotDto {
+    this.pushUndo();
     this.selectedPoolFractions = [...ids];
     return this.getSnapshot();
   }
 
   setConvention(conv: MethodConvention): DesktopSnapshotDto {
+    this.pushUndo();
     this.convention = conv;
     return this.getSnapshot();
+  }
+
+  undo(): DesktopSnapshotDto {
+    const prev = this.undoStack.pop();
+    if (prev) {
+      this.redoStack.push({
+        activeRunId: this.activeRunId,
+        delayVolumeMl: this.delayVolumeMl,
+        selectedPoolFractions: [...this.selectedPoolFractions],
+        convention: this.convention,
+      });
+      this.activeRunId = prev.activeRunId;
+      this.delayVolumeMl = prev.delayVolumeMl;
+      this.selectedPoolFractions = [...prev.selectedPoolFractions];
+      this.convention = prev.convention;
+    }
+    return this.getSnapshot();
+  }
+
+  redo(): DesktopSnapshotDto {
+    const next = this.redoStack.pop();
+    if (next) {
+      this.undoStack.push({
+        activeRunId: this.activeRunId,
+        delayVolumeMl: this.delayVolumeMl,
+        selectedPoolFractions: [...this.selectedPoolFractions],
+        convention: this.convention,
+      });
+      this.activeRunId = next.activeRunId;
+      this.delayVolumeMl = next.delayVolumeMl;
+      this.selectedPoolFractions = [...next.selectedPoolFractions];
+      this.convention = next.convention;
+    }
+    return this.getSnapshot();
+  }
+
+  setRunMetadata(params: {
+    runId?: string;
+    modality?: Modality;
+    isBlank?: boolean;
+    isRacemate?: boolean;
+    timepointLabel?: string | null;
+  }): DesktopSnapshotDto {
+    const targetId = params.runId ?? this.activeRunId;
+    const run = this.runs.find((r) => r.id === targetId);
+    if (run) {
+      if (params.modality !== undefined) run.modality = params.modality;
+      if (params.isBlank !== undefined) run.sample.is_blank = params.isBlank;
+      if (params.isRacemate !== undefined) run.sample.is_racemate = params.isRacemate;
+      if (params.timepointLabel !== undefined) run.sample.timepoint_label = params.timepointLabel;
+    }
+    return this.getSnapshot();
+  }
+
+  exportArchiveJson(): string {
+    const active = this.runs.find((r) => r.id === this.activeRunId) ?? this.runs[0];
+    return JSON.stringify(
+      {
+        manifest: {
+          format_version: "chrom.v1",
+          posture: POSTURE_NOTICE,
+          created_at_iso: new Date().toISOString(),
+          run_id: active?.id ?? "unknown",
+          raw_sha256: active?.raw_sha256 ?? "",
+        },
+        run: active ?? null,
+      },
+      null,
+      2
+    );
   }
 
   setColumnMetadata(col: ColumnMetadata): DesktopSnapshotDto {
@@ -1172,7 +1275,10 @@ class BrowserDemoEngine {
     });
 
     const dof = Math.max(1, pts.length - 2);
-    const sigma = Math.sqrt(ssRes / (dof * (sw / pts.length)));
+    const xBarW = swx / sw;
+    const sxxW = Math.max(1e-30, swxx - (swx * swx) / sw);
+    const sigma0 = Math.sqrt(ssRes / dof);
+    const sigma = sigma0 * Math.sqrt(1 / sw + (xBarW * xBarW) / sxxW);
     const r2 = ssTot > 0 ? 1 - ssRes / ssTot : 1;
 
     return {

@@ -1,0 +1,452 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ChromSmith — Open-Source Chromatography &amp; Purification Studio</title>
+    <meta
+      name="description"
+      content="Pure-Rust, MIT-licensed desktop and CLI studio for protein purification, chiral HPLC, biologics SEC stress overlays, WLS calibration, and 3D PDA/LC-MS chromatography. Research &amp; Process-Development Use Only (Non-GMP)."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="ChromSmith" />
+    <meta property="og:title" content="ChromSmith — Open-Source Chromatography &amp; Purification Studio" />
+    <meta
+      property="og:description"
+      content="Pure-Rust clean-room chromatography engine verified against 54 unique permissive public files (126.8 MiB) with zero panics and zero copyleft code."
+    />
+    <meta property="og:image" content="./benchmarks/real_chromatograms_showcase.png" />
+    <link rel="icon" type="image/png" href="./chromsmith-icon.png" />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem("chromsmith:theme");
+          if (saved === "dark" || saved === "light") {
+            document.documentElement.setAttribute("data-theme", saved);
+          }
+        } catch (_) {}
+      })();
+    </script>
+    <style>
+      :root {
+        color-scheme: light;
+        --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+        --font-mono: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+        --bg: #f6f5f1;
+        --surface: #ffffff;
+        --panel: #efede6;
+        --ink: #14171f;
+        --text: #343b49;
+        --mute: #5f6675;
+        --line: rgba(20, 23, 31, 0.1);
+        --accent: #1f4e79;
+        --accent-strong: #163a5c;
+        --accent-soft: rgba(31, 78, 121, 0.09);
+        --ok: #15803d;
+        --ok-soft: rgba(21, 128, 61, 0.1);
+        --warn: #b45309;
+        --warn-soft: rgba(180, 83, 9, 0.1);
+        --shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 12px 32px -18px rgba(15, 23, 42, 0.16);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme="light"]) {
+          color-scheme: dark;
+          --bg: #0c0f15;
+          --surface: #141923;
+          --panel: #10141d;
+          --ink: #eef1f7;
+          --text: #cbd2df;
+          --mute: #8e98ab;
+          --line: rgba(255, 255, 255, 0.1);
+          --accent: #60a5fa;
+          --accent-strong: #93c5fd;
+          --accent-soft: rgba(96, 165, 250, 0.14);
+          --ok: #4ade80;
+          --ok-soft: rgba(74, 222, 128, 0.14);
+          --warn: #fbbf24;
+          --warn-soft: rgba(251, 191, 36, 0.14);
+          --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 18px 40px -22px rgba(0, 0, 0, 0.7);
+        }
+      }
+      :root[data-theme="dark"] {
+        color-scheme: dark;
+        --bg: #0c0f15;
+        --surface: #141923;
+        --panel: #10141d;
+        --ink: #eef1f7;
+        --text: #cbd2df;
+        --mute: #8e98ab;
+        --line: rgba(255, 255, 255, 0.1);
+        --accent: #60a5fa;
+        --accent-strong: #93c5fd;
+        --accent-soft: rgba(96, 165, 250, 0.14);
+        --ok: #4ade80;
+        --ok-soft: rgba(74, 222, 128, 0.14);
+        --warn: #fbbf24;
+        --warn-soft: rgba(251, 191, 36, 0.14);
+        --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 18px 40px -22px rgba(0, 0, 0, 0.7);
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: var(--font-sans);
+        background: var(--bg);
+        color: var(--text);
+        line-height: 1.55;
+      }
+      .wrap {
+        max-width: 1080px;
+        margin: 0 auto;
+        padding: 0 22px;
+      }
+      header.nav {
+        position: sticky;
+        top: 0;
+        z-index: 20;
+        backdrop-filter: blur(12px);
+        background: color-mix(in srgb, var(--bg) 88%, transparent);
+        border-bottom: 1px solid var(--line);
+      }
+      .nav-inner {
+        height: 60px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        text-decoration: none;
+        color: var(--ink);
+        font-weight: 700;
+        font-size: 16px;
+      }
+      .brand img { width: 30px; height: 30px; border-radius: 7px; }
+      .nav-links {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        font-size: 13.5px;
+      }
+      .nav-links a {
+        color: var(--text);
+        text-decoration: none;
+        font-weight: 500;
+      }
+      .nav-links a:hover { color: var(--accent); }
+      .theme-btn {
+        border: 1px solid var(--line);
+        background: var(--surface);
+        color: var(--ink);
+        border-radius: 8px;
+        padding: 5px 10px;
+        font-size: 12.5px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .hero {
+        padding: 56px 0 38px;
+        text-align: center;
+      }
+      .badge-row {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 8px;
+        margin-bottom: 18px;
+      }
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 4px 11px;
+        border-radius: 999px;
+        font-size: 12px;
+        font-weight: 600;
+        background: var(--accent-soft);
+        color: var(--accent);
+      }
+      .pill-ok { background: var(--ok-soft); color: var(--ok); }
+      .pill-warn { background: var(--warn-soft); color: var(--warn); }
+      h1 {
+        margin: 0 auto 14px;
+        max-width: 780px;
+        font-size: clamp(2rem, 4.2vw, 3.1rem);
+        line-height: 1.1;
+        letter-spacing: -0.03em;
+        color: var(--ink);
+      }
+      .lead {
+        margin: 0 auto 26px;
+        max-width: 680px;
+        font-size: 1.08rem;
+        color: var(--mute);
+      }
+      .cta-row {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 10px;
+        margin-bottom: 18px;
+      }
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 10px 18px;
+        border-radius: 10px;
+        border: 1px solid var(--line);
+        background: var(--surface);
+        color: var(--ink);
+        text-decoration: none;
+        font-weight: 600;
+        font-size: 14px;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+      }
+      .btn-primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #ffffff;
+      }
+      .btn-primary:hover { background: var(--accent-strong); }
+      .btn:hover { transform: translateY(-1px); }
+      section { padding: 34px 0; }
+      h2 {
+        margin: 0 0 10px;
+        font-size: 1.55rem;
+        letter-spacing: -0.02em;
+        color: var(--ink);
+      }
+      .grid-4 {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+        gap: 14px;
+        margin-top: 16px;
+      }
+      .grid-2 {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+        gap: 16px;
+        margin-top: 16px;
+      }
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        padding: 18px;
+        box-shadow: var(--shadow);
+      }
+      .card h3 {
+        margin: 0 0 6px;
+        font-size: 1rem;
+        color: var(--ink);
+      }
+      .card p { margin: 0; font-size: 0.93rem; color: var(--mute); }
+      .kpi-row {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+        gap: 12px;
+        margin: 18px 0;
+      }
+      .kpi {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 14px;
+        text-align: center;
+      }
+      .kpi strong {
+        display: block;
+        font-family: var(--font-mono);
+        font-size: 1.45rem;
+        color: var(--ink);
+      }
+      .kpi span { font-size: 12px; color: var(--mute); }
+      figure {
+        margin: 16px 0 0;
+        background: #ffffff;
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 10px;
+      }
+      figure img {
+        display: block;
+        width: 100%;
+        height: auto;
+        border-radius: 6px;
+      }
+      figcaption {
+        padding: 8px 4px 2px;
+        font-size: 12.5px;
+        color: #475569;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 0.9rem;
+        margin-top: 10px;
+      }
+      th, td {
+        text-align: left;
+        padding: 9px 10px;
+        border-bottom: 1px solid var(--line);
+      }
+      th { color: var(--ink); font-weight: 600; }
+      code {
+        font-family: var(--font-mono);
+        font-size: 0.88em;
+        background: var(--panel);
+        padding: 1px 5px;
+        border-radius: 5px;
+      }
+      footer {
+        border-top: 1px solid var(--line);
+        padding: 26px 0 40px;
+        margin-top: 32px;
+        font-size: 13px;
+        color: var(--mute);
+      }
+    </style>
+  </head>
+  <body>
+    <header class="nav">
+      <div class="wrap nav-inner">
+        <a class="brand" href="./">
+          <img src="./chromsmith-icon.png" alt="ChromSmith icon" />
+          <span>ChromSmith</span>
+        </a>
+        <nav class="nav-links">
+          <a href="#modes">Modes</a>
+          <a href="#validation">Validation</a>
+          <a href="#formats">Formats</a>
+          <a href="#download">Downloads</a>
+          <a href="./app/">Web Studio</a>
+          <a href="https://github.com/jameshyojaelee/ChromSmith">GitHub</a>
+          <button id="theme-toggle" class="theme-btn" type="button">Theme</button>
+        </nav>
+      </div>
+    </header>
+
+    <main class="wrap">
+      <section class="hero">
+        <div class="badge-row">
+          <span class="pill">v0.1.0</span>
+          <span class="pill pill-ok">MIT Clean-Room · 0% GPL/LGPL/ODbL</span>
+          <span class="pill pill-ok">#![forbid(unsafe_code)]</span>
+          <span class="pill pill-warn">Research &amp; Process-Development Use Only (Non-GMP)</span>
+        </div>
+        <h1>Protein purification, chiral HPLC, biologics SEC, and 3D PDA/LC-MS in one open studio.</h1>
+        <p class="lead">
+          Pure-Rust analytical engine with a 120 Hz desktop workspace, lossless streaming
+          <code>.mzML</code>, strict physical guardrails, deterministic SVG &amp; Vector PDF 1.4
+          export, and offline-first Open Science Infra handoffs.
+        </p>
+        <div class="cta-row">
+          <a class="btn btn-primary" href="./app/">Launch Interactive Web Preview</a>
+          <a class="btn" href="#download">Download Desktop &amp; CLI</a>
+          <a class="btn" href="https://github.com/jameshyojaelee/ChromSmith/blob/main/docs/PUBLIC_DATA_VALIDATION_REPORT.md">Read Validation Report</a>
+        </div>
+      </section>
+
+      <section id="modes">
+        <h2>Four Integrated Chromatography Workflows</h2>
+        <div class="grid-4">
+          <article class="card">
+            <h3>1. Protein Purification</h3>
+            <p>Dynamic-flow volume mapping, interactive UV&rarr;fraction delay slider, Beer&ndash;Lambert yield with mandatory pathlength/CV confirmation, baseline-subtracted A260/A280 buffer guards, and SEC K<sub>av</sub> MW.</p>
+          </article>
+          <article class="card">
+            <h3>2. Chiral &amp; Analytical HPLC</h3>
+            <p>Racemate-verified enantiomeric excess (%ee) with RT window matching, Exponential Tangent Skim vs. Perpendicular Drop comparison, overflow-proof <code>erfcx</code> EMG fitting, and USP &lt;621&gt; / Legacy / Foley&ndash;Dorsey badges.</p>
+          </article>
+          <article class="card">
+            <h3>3. Biologics SEC &amp; Calibration</h3>
+            <p>Multi-run thermal stress overlays with formulation blank subtraction, excipient masking, editable HMW/Monomer/LMW windows, Total Area Recovery frit-loss alerts, and WLS (1/x, 1/x&sup2;) ICH Q2(R2) calibration.</p>
+          </article>
+          <article class="card">
+            <h3>4. 3D PDA &amp; LC-MS</h3>
+            <p>Lazy-streaming indexed <code>.mzML</code> (zlib + MS-Numpress) and <code>MS:1000804</code> 3D PDA heatmaps with unit-aware saturation guards, gradient-interpolated cosine homogeneity, and permanent isomer caveats.</p>
+          </article>
+        </div>
+      </section>
+
+      <section id="validation">
+        <h2>Verified Against Real Public Chromatography Data</h2>
+        <div class="kpi-row">
+          <div class="kpi"><strong>54</strong><span>Unique public files (0 dup SHA-256)</span></div>
+          <div class="kpi"><strong>47 / 49</strong><span>Positive files parsed &amp; verified (95.9%)</span></div>
+          <div class="kpi"><strong>175 / 175</strong><span>Series cross-checked (0 vacuous)</span></div>
+          <div class="kpi"><strong>&le; 1.2e-15</strong><span>Synthetic DSP discrepancy vs SciPy</span></div>
+          <div class="kpi"><strong>100 / 100</strong><span>CHROM-100 analytical &amp; security suite</span></div>
+          <div class="kpi"><strong>0 / 0</strong><span>Panics &amp; NaN/Inf outputs (1.83 s)</span></div>
+        </div>
+        <div class="grid-2">
+          <figure>
+            <img src="./benchmarks/public_corpus_parse_parity.png" alt="Public corpus parse parity across 6 file families" />
+            <figcaption>Before/after hardening pass rates across 54 strictly permissive public files (43 authentic instrument exports, 6 open synthetic fixtures, 5 negative edge containers).</figcaption>
+          </figure>
+          <figure>
+            <img src="./benchmarks/dsp_differential_oracle_parity.png" alt="DSP differential oracle parity vs SciPy, NumPy, and pybaselines" />
+            <figcaption>Differential verification of Rust <code>chrom-dsp</code> models against independent Python reference implementations across both synthetic benchmarks and real public traces.</figcaption>
+          </figure>
+        </div>
+        <figure>
+          <img src="./benchmarks/real_chromatograms_showcase.png" alt="Real public chromatography traces parsed and integrated end-to-end by ChromSmith" />
+          <figcaption>End-to-end parsed traces and <code>arPLS</code> baselines across authentic ANDI-Chrom <code>.cdf</code>, DAD HPLC <code>#</code>-header CSV, UTF-16LE FPLC/SEC export, and LC-MS/MS TIC + 3,424&times;123 3D PDA <code>.mzML</code>.</figcaption>
+        </figure>
+      </section>
+
+      <section id="formats">
+        <h2>Open Format Support &amp; Honest Vendor Posture</h2>
+        <div class="card">
+          <table>
+            <thead>
+              <tr><th>Format Family</th><th>Status</th><th>Notes</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>.chrom</code> / <code>.chromz</code></td><td>Read &amp; Write</td><td>SHA-256 verified JSON and portable ZIP bundles with strict bomb guards</td></tr>
+              <tr><td><code>.mzML</code> (LC-MS, SRM, 3D PDA)</td><td>Streaming Read</td><td>Powered by public <code>osi-ms-core</code>; zlib, MS-Numpress, <code>MS:1000804</code> PDA, stale-index fallback</td></tr>
+              <tr><td>ANDI <code>.cdf</code> (E1947 / E1948)</td><td>Read</td><td>NetCDF-3 CDF-1/CDF-2, unlimited record dims, <code>scale_factor</code>/<code>add_offset</code></td></tr>
+              <tr><td>Allotrope ASM <code>.json</code></td><td>Read</td><td>Multi-document, multi-cube LC &amp; detector traversal (51/51 real cubes verified)</td></tr>
+              <tr><td>Modern FPLC <code>.zip</code> &amp; CSV/TSV</td><td>Read</td><td>Multi-XML + nested NRBF curves; UTF-16LE ragged exports, EU decimal comma, <code>#</code>-headers</td></tr>
+              <tr><td><code>.raw</code>, <code>.wiff</code>, <code>.wiff2</code>, <code>.d</code>, <code>.lcd</code>, <code>.qgd</code>, <code>.ch</code>, <code>.baf</code>, <code>.tdf</code></td><td>Refused Cleanly</td><td>Zero proprietary DLLs; prints open-source <code>.mzML</code> conversion guidance</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="download">
+        <h2>Downloads &amp; Open Science Infra</h2>
+        <div class="grid-2">
+          <div class="card">
+            <h3>Desktop Installers (Tauri v2)</h3>
+            <p>macOS (Apple Silicon &amp; Intel <code>.dmg</code>), Windows (<code>Setup.exe</code> &amp; <code>.msi</code>), and Linux (<code>.deb</code> &amp; <code>.AppImage</code>) with SHA-256 checksums published on GitHub Releases.</p>
+            <p style="margin-top:10px;"><a class="btn" href="https://github.com/jameshyojaelee/ChromSmith/releases">View Releases</a></p>
+          </div>
+          <div class="card">
+            <h3>Headless CLI &amp; OSI Ecosystem</h3>
+            <p>Cross-platform <code>chromsmith</code> CLI (including Linux <code>manylinux_2_28</code> for HPC clusters), loopback companion <code>127.0.0.1:47871</code>, and OSI Handoff v2 envelopes for <code>pStash</code>, <code>Pixelogy</code>, <code>SigCurve</code>, and <code>FigSmith</code>.</p>
+            <p style="margin-top:10px;"><a class="btn" href="https://github.com/jameshyojaelee/ChromSmith/blob/main/docs/USER_GUIDE.md">User Guide</a></p>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <div class="wrap">
+        <strong>ChromSmith v0.1.0</strong> &middot; MIT License &middot; Bio for Humanity / Open Science Infra.
+        Research &amp; Process-Development Use Only (Non-GMP Release). Independent clean-room implementation; not affiliated with or endorsed by any commercial chromatography software or instrument vendor.
+      </div>
+    </footer>
+
+    <script>
+      document.getElementById("theme-toggle").addEventListener("click", function () {
+        var root = document.documentElement;
+        var next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+        root.setAttribute("data-theme", next);
+        try { localStorage.setItem("chromsmith:theme", next); } catch (_) {}
+      });
+    </script>
+  </body>
+</html>
