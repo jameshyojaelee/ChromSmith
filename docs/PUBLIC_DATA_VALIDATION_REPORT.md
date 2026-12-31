@@ -110,7 +110,7 @@ Every Critical, High, and Medium finding from static and independent security ve
 
 ## 5. Complete Public Corpus Provenance, License & Non-Vacuous Oracle Table (54 Unique Files)
 
-All 54 deduplicated datasets (0 duplicate SHA-256 hashes) are fetched dynamically out-of-repo into `$CHROMSMITH_VV_DIR/cache` under strictly permissive licenses (`Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `CC-BY-4.0`, `CC0-1.0`, `MIT`). Zero raw public datasets are committed into Git.
+All 54 deduplicated datasets (0 duplicate SHA-256 hashes) are fetched dynamically out-of-repo into `$CHROMSMITH_VV_DIR/cache` (defaulting to a temporary directory outside the repository) under strictly permissive licenses (`Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `CC-BY-4.0`, `CC0-1.0`, `MIT`). Zero raw public datasets are committed into Git.
 
 | # | Dataset ID | Family | Provenance | Source | License | Size (B) | Status | Series Verified | Peaks | Independent Python Oracle Parity (Auto-Populated) |
 | -: | --- | --- | --- | --- | --- | -: | :---: | -: | -: | --- |

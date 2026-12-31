@@ -22,10 +22,11 @@ pub use chiral_sec::{
 };
 pub use error::ChromDspError;
 pub use integration::{
-    BaselineMethod, EmgFit, EmgParams, IntegratedPeak, IntegrationSummary, MethodConvention,
-    PeakDetectionConfig, SeparationMode, apply_manual_baseline_anchors, compute_baseline,
-    detect_and_integrate_peaks, erfcx, eval_emg, fit_emg_peak, integrate_with_manual_overrides,
-    merge_manual_peaks, peaks_to_manual_specs, split_manual_peak, subtract_blank,
+    BaselineMethod, EmgFit, EmgParams, IntegratedPeak, IntegrationSummary, MAX_BASELINE_ITER,
+    MAX_ROLLING_BALL_WINDOW, MethodConvention, PeakDetectionConfig, SeparationMode,
+    apply_manual_baseline_anchors, compute_baseline, detect_and_integrate_peaks, erfcx, eval_emg,
+    fit_emg_peak, integrate_with_manual_overrides, merge_manual_peaks, peaks_to_manual_specs,
+    split_manual_peak, subtract_blank, validate_baseline_method,
 };
 pub use pda_calib::{
     CalibrationLevel, CalibrationPointResidual, CalibrationResult, CalibrationWeighting,

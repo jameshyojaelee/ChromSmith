@@ -147,6 +147,19 @@ pub fn transcode_zstd_mzml_if_needed(
             continue;
         }
 
+        let Some(open_gt_rel) = xml_body[bda_start..].find('>') else {
+            return Err(ChromIoError::InvalidXml(
+                "unterminated <binaryDataArray> opening tag in Zstd mzML".into(),
+            ));
+        };
+        let open_gt = bda_start + open_gt_rel;
+        if xml_body[bda_start..=open_gt].trim_end().ends_with("/>") {
+            let bda_end = open_gt + 1;
+            out.push_str(&xml_body[cursor..bda_end]);
+            cursor = bda_end;
+            continue;
+        }
+
         let Some(rel_end) = xml_body[bda_start..].find("</binaryDataArray>") else {
             return Err(ChromIoError::InvalidXml(
                 "unterminated <binaryDataArray> element in Zstd mzML".into(),
@@ -488,13 +501,25 @@ fn strip_indexed_wrapper_str(xml: &str) -> Option<&str> {
 
 fn extract_referenceable_param_groups(xml: &str) -> HashMap<String, String> {
     let mut groups = HashMap::new();
+    let needle = "<referenceableParamGroup";
     let mut pos = 0usize;
-    while let Some(rel) = xml[pos..].find("<referenceableParamGroup ") {
+    while let Some(rel) = xml[pos..].find(needle) {
         let s = pos + rel;
+        let after = s + needle.len();
+        if let Some(&next_b) = xml.as_bytes().get(after)
+            && !matches!(next_b, b' ' | b'\t' | b'\r' | b'\n')
+        {
+            pos = after;
+            continue;
+        }
         let Some(open_end_rel) = xml[s..].find('>') else {
             break;
         };
         let open_tag = &xml[s..=s + open_end_rel];
+        if open_tag.trim_end().ends_with("/>") {
+            pos = s + open_end_rel + 1;
+            continue;
+        }
         let body_start = s + open_end_rel + 1;
         let Some(close_rel) = xml[body_start..].find("</referenceableParamGroup>") else {
             break;

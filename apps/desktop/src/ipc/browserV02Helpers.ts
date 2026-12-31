@@ -189,7 +189,10 @@ export function analyzeFormulaAdductsBrowser(
     let oNormSq = 0;
     let matchedCount = 0;
     let monoErrPpm: number | null = null;
-    const matches = env.map(([tmz, tint], idx) => {
+    let weightedErrSum = 0;
+    let errWeightSum = 0;
+    let maxAbsErrPpm: number | null = null;
+    const peak_matches = env.map(([tmz, tint], idx) => {
       const halfDa = tmz * tolPpm * 1e-6;
       let bestIdx = -1;
       let bestInt = -1;
@@ -204,8 +207,13 @@ export function analyzeFormulaAdductsBrowser(
         matchedCount++;
         const omz = spectrum.mz[bestIdx];
         const oint = spectrum.intensities[bestIdx];
-        const err = ((omz - tmz) / tmz) * 1e6;
-        if (idx === 0) monoErrPpm = err;
+        const errPpm = ((omz - tmz) / tmz) * 1e6;
+        const errMda = (omz - tmz) * 1000.0;
+        const absPpm = Math.abs(errPpm);
+        if (idx === 0) monoErrPpm = errPpm;
+        weightedErrSum += absPpm * oint;
+        errWeightSum += oint;
+        maxAbsErrPpm = maxAbsErrPpm == null ? absPpm : Math.max(maxAbsErrPpm, absPpm);
         dot += tint * oint;
         oNormSq += oint * oint;
         return {
@@ -213,28 +221,36 @@ export function analyzeFormulaAdductsBrowser(
           theoretical_intensity: tint,
           observed_mz: omz,
           observed_intensity: oint,
-          mass_error_ppm: err,
-          matched: true,
+          mass_error_ppm: errPpm,
+          mass_error_mda: errMda,
         };
       }
       return {
         theoretical_mz: tmz,
         theoretical_intensity: tint,
         observed_mz: null,
-        observed_intensity: null,
+        observed_intensity: 0,
         mass_error_ppm: null,
-        matched: false,
+        mass_error_mda: null,
       };
     });
-    const cosine =
-      tNormSq > 0 && oNormSq > 0 ? dot / Math.sqrt(tNormSq * oNormSq) : 0;
+    const isotope_cosine =
+      tNormSq > 0 && oNormSq > 0 ? Math.max(0, Math.min(1, dot / Math.sqrt(tNormSq * oNormSq))) : 0;
+    const mean_abs_error_ppm = errWeightSum > 0 ? weightedErrSum / errWeightSum : null;
+    const passed = matchedCount >= Math.min(2, env.length) && isotope_cosine >= 0.85 && monoErrPpm != null;
     hrms_match = {
       tolerance_ppm: tolPpm,
-      matched_peaks: matchedCount,
-      total_theoretical_peaks: env.length,
       monoisotopic_error_ppm: monoErrPpm,
-      envelope_cosine_similarity: Math.max(0, Math.min(1, cosine)),
-      isotope_peaks: matches,
+      mean_abs_error_ppm,
+      max_abs_error_ppm: maxAbsErrPpm,
+      isotope_cosine,
+      matched_peaks: matchedCount,
+      total_peaks: env.length,
+      peak_matches,
+      passed,
+      summary: passed
+        ? `Matched ${matchedCount}/${env.length} isotopes (cosine ${isotope_cosine.toFixed(4)})`
+        : `Insufficient isotope match (${matchedCount}/${env.length}, cosine ${isotope_cosine.toFixed(4)})`,
     };
   }
 
@@ -319,8 +335,8 @@ export function buildDemoPdaHrmsSpectra(): MsSpectrumView[] {
     [181.0720, 21500],
   ];
   const s4: [number, number][] = [
-    [149.0233, 2900],
-    ...theo.map(([m, r]): [number, number] => [m, r * 9800]),
+    [149.0233, 2100],
+    ...caff.map(([m, r]): [number, number] => [m, r * 6400]),
   ];
 
   return [
@@ -384,11 +400,39 @@ function applyBaselineAnchors(
 ): number[] {
   if (!anchors || anchors.length === 0) return [...base];
   const sorted = [...anchors].sort((a, b) => a.x - b.x);
-  const ax = sorted.map((a) => a.x);
-  const ay = sorted.map((a) => a.y);
+  // Deduplicate identical/near-identical x anchors, keeping the last supplied y
+  const dedup: ManualBaselineAnchor[] = [];
+  for (const a of sorted) {
+    if (dedup.length > 0 && Math.abs(a.x - dedup[dedup.length - 1].x) <= 1e-12) {
+      dedup[dedup.length - 1] = a;
+    } else {
+      dedup.push(a);
+    }
+  }
+  if (dedup.length === 1) {
+    const a = dedup[0];
+    const ptsX: number[] = [];
+    const ptsY: number[] = [];
+    const n = x.length;
+    if (a.x > x[0] + 1e-12) {
+      ptsX.push(x[0]);
+      ptsY.push(base[0]);
+    }
+    ptsX.push(a.x);
+    ptsY.push(a.y);
+    if (a.x < x[n - 1] - 1e-12) {
+      ptsX.push(x[n - 1]);
+      ptsY.push(base[n - 1]);
+    }
+    if (ptsX.length === 1) return x.map(() => a.y);
+    return x.map((xv) => interpLin(ptsX, ptsY, xv));
+  }
+  const ax = dedup.map((a) => a.x);
+  const ay = dedup.map((a) => a.y);
+  const loX = ax[0];
+  const hiX = ax[ax.length - 1];
   return x.map((xv, i) => {
-    if (sorted.length === 1) return base[i];
-    if (xv < ax[0] || xv > ax[ax.length - 1]) return base[i];
+    if (xv < loX - 1e-12 || xv > hiX + 1e-12) return base[i];
     return interpLin(ax, ay, xv);
   });
 }

@@ -165,6 +165,62 @@ pub struct IntegrationSummary {
     pub warnings: Vec<String>,
 }
 
+/// Maximum iterations allowed for iterative baseline smoothers (`arPLS` / `AsLS`).
+pub const MAX_BASELINE_ITER: usize = 500;
+/// Maximum window length allowed for `RollingBall` morphological baselines.
+pub const MAX_ROLLING_BALL_WINDOW: usize = 50_000;
+
+/// Validate baseline estimator parameters to prevent non-finite math or CPU DoS.
+pub fn validate_baseline_method(method: BaselineMethod) -> Result<(), ChromDspError> {
+    match method {
+        BaselineMethod::ArPls {
+            lambda,
+            max_iter,
+            tol,
+        } => {
+            if !lambda.is_finite() || lambda <= 0.0 {
+                return Err(ChromDspError::InvalidInput(
+                    "arPLS lambda must be positive and finite".into(),
+                ));
+            }
+            if max_iter == 0 || max_iter > MAX_BASELINE_ITER {
+                return Err(ChromDspError::InvalidInput(format!(
+                    "arPLS max_iter ({max_iter}) must be in 1..={MAX_BASELINE_ITER}"
+                )));
+            }
+            if !tol.is_finite() || tol <= 0.0 {
+                return Err(ChromDspError::InvalidInput(
+                    "arPLS tol must be positive and finite".into(),
+                ));
+            }
+        }
+        BaselineMethod::AsLs {
+            lambda,
+            p,
+            max_iter,
+        } => {
+            if !lambda.is_finite() || lambda <= 0.0 || !(0.0 < p && p < 1.0) {
+                return Err(ChromDspError::InvalidInput(
+                    "AsLS requires finite lambda > 0 and 0 < p < 1".into(),
+                ));
+            }
+            if max_iter == 0 || max_iter > MAX_BASELINE_ITER {
+                return Err(ChromDspError::InvalidInput(format!(
+                    "AsLS max_iter ({max_iter}) must be in 1..={MAX_BASELINE_ITER}"
+                )));
+            }
+        }
+        BaselineMethod::RollingBall { window_points } => {
+            if !(3..=MAX_ROLLING_BALL_WINDOW).contains(&window_points) {
+                return Err(ChromDspError::InvalidInput(format!(
+                    "rolling_ball window_points ({window_points}) must be in 3..={MAX_ROLLING_BALL_WINDOW}"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Compute baseline estimate for `y` with optional boolean mask (`mask[i] == true` forces zero
 /// weight in `arPLS`/`AsLS`, bridging cleanly across void/excipient artifacts).
 pub fn compute_baseline(
@@ -172,6 +228,7 @@ pub fn compute_baseline(
     method: BaselineMethod,
     void_mask: Option<&[bool]>,
 ) -> Result<Vec<f64>, ChromDspError> {
+    validate_baseline_method(method)?;
     let n = y.len();
     if n < 4 {
         return Err(ChromDspError::InsufficientPoints(

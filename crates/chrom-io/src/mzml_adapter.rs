@@ -1036,7 +1036,10 @@ fn list_ms_scans_from_bufread<R: BufRead>(
         }
 
         if !in_spectrum {
-            if tag.starts_with("<referenceableParamGroup ") {
+            if let Some(rest) = tag.strip_prefix("<referenceableParamGroup")
+                && rest.as_bytes().first().is_some_and(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+                && !tag.trim_end().ends_with("/>")
+            {
                 if let Some(id) = extract_xml_attr(tag, "id") {
                     pg_id.clear();
                     pg_id.push_str(id);

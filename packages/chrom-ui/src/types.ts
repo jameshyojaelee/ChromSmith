@@ -628,20 +628,23 @@ export interface EsiAdductIon {
 export interface IsotopePeakMatch {
   theoretical_mz: number;
   theoretical_intensity: number;
-  observed_mz?: number | null;
-  observed_intensity?: number | null;
-  mass_error_ppm?: number | null;
-  matched: boolean;
+  observed_mz: number | null;
+  observed_intensity: number;
+  mass_error_ppm: number | null;
+  mass_error_mda: number | null;
 }
 
 export interface HrmsMatchReport {
   tolerance_ppm: number;
+  monoisotopic_error_ppm: number | null;
+  mean_abs_error_ppm: number | null;
+  max_abs_error_ppm: number | null;
+  isotope_cosine: number;
   matched_peaks: number;
-  total_theoretical_peaks: number;
-  monoisotopic_error_ppm?: number | null;
-  envelope_cosine_similarity: number;
-  isotope_peaks?: IsotopePeakMatch[];
-  matches?: IsotopePeakMatch[];
+  total_peaks: number;
+  peak_matches: IsotopePeakMatch[];
+  passed: boolean;
+  summary: string;
 }
 
 export interface FormulaAdductReport {

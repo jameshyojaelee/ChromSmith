@@ -13,7 +13,8 @@ against independent Python reference libraries (`pyteomics`, `pymzml`, `netCDF4`
 
 Writes machine-readable `docs/benchmarks/PUBLIC_VERIFICATION_VERDICT.json`,
 auto-generates `docs/PUBLIC_DATA_VALIDATION_REPORT.md` directly from the verdict JSON
-(eliminating all transcription drift), and saves run artifacts under `$CHROMSMITH_VV_DIR/`.
+(eliminating all transcription drift), and saves run artifacts under `$CHROMSMITH_VV_DIR`
+(defaulting to a temporary directory outside the repository).
 """
 
 from __future__ import annotations
@@ -25,11 +26,11 @@ import io
 import json
 import math
 import os
-import tempfile
 import pathlib
 import resource
 import struct
 import subprocess
+import tempfile
 import time
 import xml.etree.ElementTree as ET
 import zipfile
@@ -47,10 +48,19 @@ import zstandard as zstd
 from scipy import integrate, optimize, special
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
-DEFAULT_CACHE_DIR = pathlib.Path(os.environ.get("CHROMSMITH_VV_DIR", str(pathlib.Path(tempfile.gettempdir()) / "chromsmith-vv"))) / "cache"
+_DEFAULT_VV_ROOT = pathlib.Path(
+    os.environ.get(
+        "CHROMSMITH_VV_DIR",
+        str(pathlib.Path(tempfile.gettempdir()) / "chromsmith-vv"),
+    )
+)
+_DEFAULT_CARGO_TARGET = pathlib.Path(
+    os.environ.get("CARGO_TARGET_DIR", str(REPO_ROOT / "target"))
+)
+DEFAULT_CACHE_DIR = _DEFAULT_VV_ROOT / "cache"
 DEFAULT_MANIFEST = REPO_ROOT / "scripts/vv/datasets_manifest.json"
-DEFAULT_VV_BIN = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", str(REPO_ROOT / "target"))) / "release/examples/vv_audit"
-DEFAULT_OUT_DIR = pathlib.Path(os.environ.get("CHROMSMITH_VV_DIR", str(pathlib.Path(tempfile.gettempdir()) / "chromsmith-vv")))
+DEFAULT_VV_BIN = _DEFAULT_CARGO_TARGET / "release/examples/vv_audit"
+DEFAULT_OUT_DIR = _DEFAULT_VV_ROOT
 DEFAULT_VERDICT = REPO_ROOT / "docs/benchmarks/PUBLIC_VERIFICATION_VERDICT.json"
 DEFAULT_REPORT_MD = REPO_ROOT / "docs/PUBLIC_DATA_VALIDATION_REPORT.md"
 DEFAULT_CHROM100_JSON = REPO_ROOT / "docs/benchmarks/CHROM-100.json"
@@ -1671,7 +1681,7 @@ Every Critical, High, and Medium finding from static and independent security ve
 
 ## 5. Complete Public Corpus Provenance, License & Non-Vacuous Oracle Table ({cs['total_files']} Unique Files)
 
-All {cs['total_files']} deduplicated datasets (0 duplicate SHA-256 hashes) are fetched dynamically out-of-repo into `$CHROMSMITH_VV_DIR/cache` under strictly permissive licenses (`Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `CC-BY-4.0`, `CC0-1.0`, `MIT`). Zero raw public datasets are committed into Git.
+All {cs['total_files']} deduplicated datasets (0 duplicate SHA-256 hashes) are fetched dynamically out-of-repo into `$CHROMSMITH_VV_DIR/cache` (defaulting to a temporary directory outside the repository) under strictly permissive licenses (`Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `CC-BY-4.0`, `CC0-1.0`, `MIT`). Zero raw public datasets are committed into Git.
 
 | # | Dataset ID | Family | Provenance | Source | License | Size (B) | Status | Series Verified | Peaks | Independent Python Oracle Parity (Auto-Populated) |
 | -: | --- | --- | --- | --- | --- | -: | :---: | -: | -: | --- |

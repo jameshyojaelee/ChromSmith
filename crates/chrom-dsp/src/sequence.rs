@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::ChromDspError;
 use crate::integration::{
     BaselineMethod, IntegratedPeak, MethodConvention, PeakDetectionConfig, compute_baseline,
-    detect_and_integrate_peaks, integrate_with_manual_overrides,
+    detect_and_integrate_peaks, integrate_with_manual_overrides, validate_baseline_method,
 };
 use crate::pda_calib::{
     CalibrationLevel, CalibrationResult, CalibrationWeighting, fit_calibration_curve,
@@ -119,9 +119,15 @@ impl ProcessingMethod {
                 "processing method name must not be empty".into(),
             ));
         }
+        validate_baseline_method(self.baseline_method)?;
         if self.targets.is_empty() {
             return Err(ChromDspError::InvalidInput(
                 "processing method must define at least one target compound".into(),
+            ));
+        }
+        if !self.targets.iter().any(|t| !t.is_istd) {
+            return Err(ChromDspError::InvalidInput(
+                "processing method must define at least one non-ISTD analyte target".into(),
             ));
         }
         if self.targets.len() > 200 {
@@ -421,6 +427,14 @@ pub fn evaluate_sequence_batch(
                 "sequence row {idx} ('{}') nominal_conc must be finite and >= 0",
                 row.run_id
             )));
+        }
+        for (comp, &nc) in &row.nominal_conc_by_compound {
+            if !nc.is_finite() || nc < 0.0 {
+                return Err(ChromDspError::InvalidInput(format!(
+                    "sequence row {idx} ('{}') nominal_conc_by_compound['{comp}'] must be finite and >= 0",
+                    row.run_id
+                )));
+            }
         }
     }
 

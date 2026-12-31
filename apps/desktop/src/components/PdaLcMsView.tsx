@@ -513,14 +513,15 @@ export const PdaLcMsView: React.FC<PdaLcMsViewProps> = ({
           {formulaReport?.hrms_match && (
             <span
               className={`pill ${
-                formulaReport.hrms_match.envelope_cosine_similarity >= 0.9
+                formulaReport.hrms_match.passed
                   ? "pill-ok"
                   : "pill-warn"
               }`}
+              title={formulaReport.hrms_match.summary}
             >
-              Cosine {formulaReport.hrms_match.envelope_cosine_similarity.toFixed(4)} ·{" "}
+              Cosine {formulaReport.hrms_match.isotope_cosine.toFixed(4)} ·{" "}
               {formulaReport.hrms_match.matched_peaks}/
-              {formulaReport.hrms_match.total_theoretical_peaks} matched
+              {formulaReport.hrms_match.total_peaks} matched
               {formulaReport.hrms_match.monoisotopic_error_ppm != null
                 ? ` · Δ ${formulaReport.hrms_match.monoisotopic_error_ppm.toFixed(2)} ppm`
                 : ""}

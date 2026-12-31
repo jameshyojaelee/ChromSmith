@@ -653,11 +653,12 @@ export const AnalyticalPeakView: React.FC<AnalyticalPeakViewProps> = ({
                     <td>
                       <select
                         value={
-                          p.separation_mode === "perpendicular_drop"
+                          activeOverride?.peaks[p.index - 1]?.mode ??
+                          (p.separation_mode === "perpendicular_drop"
                             ? "perpendicular_drop"
                             : p.separation_mode === "exponential_tangent_skim"
                               ? "exponential_tangent_skim"
-                              : "baseline_resolved"
+                              : "baseline_resolved")
                         }
                         style={{ fontSize: 10.5, padding: "2px 4px" }}
                         onChange={(e) =>

@@ -73,7 +73,7 @@ enum HandoffTargetArg {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// List the 5 built-in deterministic dirty wet-lab demo datasets.
+    /// List the 6 built-in deterministic dirty wet-lab demo datasets.
     DemoList,
 
     /// Detect and integrate peaks on a demo dataset or chromatogram file.

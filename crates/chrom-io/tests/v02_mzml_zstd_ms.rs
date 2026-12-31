@@ -463,3 +463,152 @@ fn ms_scan_listing_ms2_metadata_truncation_and_formula_hrms_matching() {
             .is_err()
     );
 }
+
+#[test]
+fn hrms_match_report_serde_contract_matches_desktop_dto() {
+    let base = analyze_formula_and_match_spectrum("C8H10N4O2", Some("[M+H]+"), None, 10.0)
+        .expect("formula report");
+    let mz: Vec<f64> = base.isotope_envelope.iter().map(|&(m, _)| m).collect();
+    let intensities: Vec<f64> = base.isotope_envelope.iter().map(|&(_, r)| r * 100.0).collect();
+    let spec = chrom_io::MsSpectrumView {
+        header: chrom_io::MsScanHeader {
+            index: 0,
+            id: "scan=1".into(),
+            ms_level: 1,
+            retention_time_min: 1.0,
+            polarity: "positive".into(),
+            representation: "centroid".into(),
+            tic: intensities.iter().sum(),
+            base_peak_mz: Some(mz[0]),
+            base_peak_intensity: Some(intensities[0]),
+            precursor_mz: None,
+            isolation_window_target_mz: None,
+            collision_energy_ev: None,
+        },
+        total_peaks: mz.len(),
+        truncated: false,
+        mz,
+        intensities,
+    };
+    let report =
+        analyze_formula_and_match_spectrum("C8H10N4O2", Some("[M+H]+"), Some(&spec), 10.0)
+            .expect("matched report");
+    let val = serde_json::to_value(&report).expect("serialize");
+    let hrms = val.get("hrms_match").expect("hrms_match field").as_object().unwrap();
+    let mut keys: Vec<&str> = hrms.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        vec![
+            "isotope_cosine",
+            "matched_peaks",
+            "max_abs_error_ppm",
+            "mean_abs_error_ppm",
+            "monoisotopic_error_ppm",
+            "passed",
+            "peak_matches",
+            "summary",
+            "tolerance_ppm",
+            "total_peaks",
+        ]
+    );
+    let pk0 = hrms["peak_matches"][0].as_object().unwrap();
+    let mut pk_keys: Vec<&str> = pk0.keys().map(String::as_str).collect();
+    pk_keys.sort_unstable();
+    assert_eq!(
+        pk_keys,
+        vec![
+            "mass_error_mda",
+            "mass_error_ppm",
+            "observed_intensity",
+            "observed_mz",
+            "theoretical_intensity",
+            "theoretical_mz",
+        ]
+    );
+}
+
+#[test]
+fn zstd_transcoder_handles_multiline_param_group_and_self_closing_bda() {
+    let mzs = [100.0_f64, 200.0_f64];
+    let ints = [10.0_f32, 20.0_f32];
+    let mut mz_raw = Vec::new();
+    for v in mzs {
+        mz_raw.extend_from_slice(&v.to_le_bytes());
+    }
+    let shuffled_mz = shuffle_bytes(&mz_raw, 8).unwrap();
+    let mut int_raw = Vec::new();
+    for v in ints {
+        int_raw.extend_from_slice(&v.to_le_bytes());
+    }
+    let mz_b64 = zstd_b64(&shuffled_mz);
+    let int_b64 = zstd_b64(&int_raw);
+
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<mzML xmlns="http://psi.hupo.org/ms/mzml" version="1.1.0" id="zstd-xml-edge">
+  <referenceableParamGroupList count="2">
+    <referenceableParamGroup
+      id="pg_zstd">
+      <cvParam cvRef="MS" accession="MS:1003781" name="byte-shuffled zstd compression" value=""/>
+    </referenceableParamGroup>
+    <referenceableParamGroup
+      id="pg_ms1">
+      <cvParam cvRef="MS" accession="MS:1000511" name="ms level" value="1"/>
+    </referenceableParamGroup>
+  </referenceableParamGroupList>
+  <run id="zstd-xml-edge">
+    <spectrumList count="1">
+      <spectrum index="0" id="scan=1" defaultArrayLength="2">
+        <referenceableParamGroupRef ref="pg_ms1"/>
+        <scanList count="1"><scan>
+          <cvParam cvRef="MS" accession="MS:1000016" name="scan start time" value="1.0" unitAccession="UO:0000031" unitName="minute"/>
+        </scan></scanList>
+        <binaryDataArrayList count="4">
+          <binaryDataArray encodedLength="0"/>
+          <binaryDataArray encodedLength="{}">
+            <referenceableParamGroupRef ref="pg_zstd"/>
+            <cvParam cvRef="MS" accession="MS:1000523" name="64-bit float"/>
+            <cvParam cvRef="MS" accession="MS:1000514" name="m/z array"/>
+            <binary>{mz_b64}</binary>
+          </binaryDataArray>
+          <binaryDataArray encodedLength="{}">
+            <cvParam cvRef="MS" accession="MS:1003780" name="zstd compression"/>
+            <cvParam cvRef="MS" accession="MS:1000521" name="32-bit float"/>
+            <cvParam cvRef="MS" accession="MS:1000515" name="intensity array"/>
+            <binary>{int_b64}</binary>
+          </binaryDataArray>
+          <binaryDataArray encodedLength="0"/>
+        </binaryDataArrayList>
+      </spectrum>
+    </spectrumList>
+  </run>
+</mzML>"#,
+        mz_b64.len(),
+        int_b64.len(),
+    );
+
+    let limits = IoLimits::default();
+    let transcoded = transcode_zstd_mzml_if_needed(xml.as_bytes(), &limits)
+        .expect("transcode multiline paramGroup + self-closing bda")
+        .expect("should transcode");
+    let transcoded_str = std::str::from_utf8(&transcoded).unwrap();
+    assert!(transcoded_str.contains(r#"<binaryDataArray encodedLength="0"/>"#));
+    let bda_list = &transcoded_str[transcoded_str.find("<binaryDataArrayList").unwrap()..];
+    assert!(
+        !bda_list.contains("MS:1003781") && !bda_list.contains(r#"ref="pg_zstd""#),
+        "transcoded binaryDataArrayList should not retain Zstd CV/ref: {bda_list}"
+    );
+
+    let scans = OsiIndexedMzmlAdapter
+        .list_ms_scans_from_bytes(xml.as_bytes(), &limits)
+        .expect("list_ms_scans multiline paramGroup");
+    assert_eq!(scans.len(), 1);
+    assert_eq!(scans[0].ms_level, 1);
+
+    let spec = OsiIndexedMzmlAdapter
+        .read_ms_spectrum_from_bytes(xml.as_bytes(), 0, 100, &limits)
+        .expect("read_ms_spectrum multiline paramGroup + self-closing bda");
+    assert_eq!(spec.mz, vec![100.0, 200.0]);
+    assert_eq!(spec.intensities, vec![10.0, 20.0]);
+}

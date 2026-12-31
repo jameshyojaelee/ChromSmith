@@ -189,7 +189,10 @@ test("PDA HRMS demo supports MS1/MS2 inspection, dynamic EIC, and caffeine isoto
   );
   assert.equal(match.normalized_hill, "C8H10N4O2");
   assert.ok(match.hrms_match);
-  assert.ok(match.hrms_match.envelope_cosine_similarity > 0.99);
+  assert.ok(match.hrms_match.isotope_cosine > 0.99);
+  assert.ok(match.hrms_match.total_peaks >= 3);
+  assert.ok(Array.isArray(match.hrms_match.peak_matches));
+  assert.equal(match.hrms_match.passed, true);
 
   const withEic = browserDemoEngine.extractAndAddEic(runId, 195.0877, 10);
   const eicCh = withEic.activeRun?.channels.find((c) => c.kind.type === "eic");

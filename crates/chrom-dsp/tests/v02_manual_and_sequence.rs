@@ -323,3 +323,70 @@ fn sequence_batch_wls_istd_dilution_qc_carryover_and_method_json() {
     assert!(!bad_rep.overall_passed);
     assert!(!bad_rep.calibrations[0].carryover_passed);
 }
+
+#[test]
+fn processing_method_and_sequence_reject_dos_and_malformed_inputs() {
+    let base_target = r#"[{"name":"A","expected_rt_min":4.0,"rt_tolerance_min":0.2,"is_istd":false}]"#;
+    let bad_methods = [
+        // negative lambda
+        format!(r#"{{"format_version":"chromsmith-method.v1","name":"m","baseline_method":{{"method":"ar_pls","lambda":-10.0,"max_iter":40,"tol":1e-4}},"targets":{base_target}}}"#),
+        // negative tol
+        format!(r#"{{"format_version":"chromsmith-method.v1","name":"m","baseline_method":{{"method":"ar_pls","lambda":1e5,"max_iter":40,"tol":-1.0}},"targets":{base_target}}}"#),
+        // huge ar_pls max_iter DoS
+        format!(r#"{{"format_version":"chromsmith-method.v1","name":"m","baseline_method":{{"method":"ar_pls","lambda":1e5,"max_iter":100000000,"tol":1e-4}},"targets":{base_target}}}"#),
+        // huge as_ls max_iter DoS
+        format!(r#"{{"format_version":"chromsmith-method.v1","name":"m","baseline_method":{{"method":"as_ls","lambda":1e5,"p":0.01,"max_iter":100000000}},"targets":{base_target}}}"#),
+        // invalid as_ls p
+        format!(r#"{{"format_version":"chromsmith-method.v1","name":"m","baseline_method":{{"method":"as_ls","lambda":1e5,"p":1.5,"max_iter":20}},"targets":{base_target}}}"#),
+        // rolling_ball window_points = 0
+        format!(r#"{{"format_version":"chromsmith-method.v1","name":"m","baseline_method":{{"method":"rolling_ball","window_points":0}},"targets":{base_target}}}"#),
+        // ISTD-only targets (0 analytes)
+        r#"{"format_version":"chromsmith-method.v1","name":"m","targets":[{"name":"IS","expected_rt_min":6.0,"rt_tolerance_min":0.2,"is_istd":true}]}"#.to_string(),
+    ];
+    for (i, payload) in bad_methods.iter().enumerate() {
+        assert!(
+            ProcessingMethod::from_json(payload).is_err(),
+            "malformed method payload #{i} should be rejected: {payload}"
+        );
+    }
+
+    // compute_baseline enforces hard caps directly too
+    let y = vec![1.0, 1.0, 1.0, 1.0, 1.0];
+    assert!(
+        chrom_dsp::compute_baseline(
+            &y,
+            BaselineMethod::AsLs {
+                lambda: 1e5,
+                p: 0.01,
+                max_iter: 100_000_000
+            },
+            None
+        )
+        .is_err()
+    );
+    assert!(
+        chrom_dsp::compute_baseline(&y, BaselineMethod::RollingBall { window_points: 2 }, None)
+            .is_err()
+    );
+
+    // evaluate_sequence_batch rejects negative nominal_conc_by_compound
+    let valid_method = ProcessingMethod::from_json(&format!(
+        r#"{{"format_version":"chromsmith-method.v1","name":"ok","targets":{base_target}}}"#
+    ))
+    .unwrap();
+    let run = make_seq_run("r1", 0.1, 0.0, 0.0);
+    let mut nom_map = HashMap::new();
+    nom_map.insert("A".to_string(), -5.0);
+    let bad_row = SequenceInjectionRow {
+        run_id: "r1".into(),
+        sample_name: "r1".into(),
+        role: InjectionRole::Calibrant,
+        group_label: None,
+        nominal_conc: None,
+        nominal_conc_by_compound: nom_map,
+        dilution_factor: 1.0,
+        is_lloq: false,
+        enabled: true,
+    };
+    assert!(evaluate_sequence_batch(&[run], &valid_method, &[bad_row], &HashMap::new()).is_err());
+}
