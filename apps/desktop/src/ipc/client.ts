@@ -2,27 +2,39 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AiStreamPayload,
+  BaselineMethod,
   CalibrationLevel,
   CalibrationResult,
   CalibrationWeighting,
   ChiralEeResult,
   ChromRun,
   ColumnMetadata,
+  DefaultSequenceBundleDto,
   DemoDescriptor,
   DesktopSnapshotDto,
+  EmgFit,
+  FormulaAdductReport,
   MethodConvention,
   Modality,
+  MsScanHeader,
+  MsSpectrumView,
   PdaHomogeneityResult,
   PoolYieldReportDto,
+  ProcessingMethod,
+  RunIntegrationOverrides,
+  RunIntegrationReport,
   SecOverlayConfig,
   SecStandardPoint,
   SecStressOverlayResult,
+  SequenceBatchReport,
+  SequenceInjectionRow,
   ViewportSample,
 } from "@chromsmith/ui";
 import {
   browserDemoEngine,
   DEMO_DESCRIPTORS,
 } from "./browserDemoEngine";
+import { sequenceReportToCsv } from "./browserV02Helpers";
 
 export function isTauriRuntime(): boolean {
   return (
@@ -154,6 +166,15 @@ export async function pickAndOpenFile(): Promise<DesktopSnapshotDto | null> {
   );
 }
 
+export async function pickAndOpenFiles(): Promise<DesktopSnapshotDto | null> {
+  if (isTauriRuntime()) {
+    return invoke<DesktopSnapshotDto | null>("chrom_pick_and_open_files");
+  }
+  throw new Error(
+    "Native multi-file open dialog requires the ChromSmith Desktop app. Load the 12-Injection Sequence Batch demo in browser preview mode."
+  );
+}
+
 export async function saveArchiveDialog(
   format: "chromz" | "chrom" = "chromz"
 ): Promise<string | null> {
@@ -168,7 +189,7 @@ export async function saveArchiveDialog(
 }
 
 export async function exportFigureDialog(
-  kind: "purification" | "chiral" | "sec",
+  kind: "purification" | "chiral" | "sec" | "analytical",
   format: "pdf" | "svg",
   options?: { autoTangentSkim?: boolean; secConfig?: SecOverlayConfig }
 ): Promise<string | null> {
@@ -375,6 +396,224 @@ export async function importPstash(
     );
   }
   return browserDemoEngine.importPstash(payloadJson);
+}
+
+// ---------- Wave 2: Manual Peak & Baseline Editing ----------
+
+export async function analyzeRunIntegration(options?: {
+  runId?: string;
+  channelId?: string;
+  baselineMethod?: BaselineMethod;
+  autoTangentSkim?: boolean;
+}): Promise<RunIntegrationReport> {
+  if (isTauriRuntime()) {
+    return invoke<RunIntegrationReport>("chrom_analyze_run_integration", {
+      runId: options?.runId ?? null,
+      channelId: options?.channelId ?? null,
+      baselineMethod: options?.baselineMethod ?? null,
+      autoTangentSkim: options?.autoTangentSkim ?? true,
+    });
+  }
+  return browserDemoEngine.analyzeRunIntegration(
+    options?.runId,
+    options?.channelId,
+    options?.baselineMethod
+  );
+}
+
+export async function setIntegrationOverrides(
+  runId: string,
+  overrides: RunIntegrationOverrides
+): Promise<DesktopSnapshotDto> {
+  if (isTauriRuntime()) {
+    return invoke<DesktopSnapshotDto>("chrom_set_integration_overrides", {
+      runId,
+      overrides,
+    });
+  }
+  return browserDemoEngine.setIntegrationOverrides(runId, overrides);
+}
+
+export async function resetIntegrationOverrides(
+  runId: string
+): Promise<DesktopSnapshotDto> {
+  if (isTauriRuntime()) {
+    return invoke<DesktopSnapshotDto>("chrom_reset_integration_overrides", {
+      runId,
+    });
+  }
+  return browserDemoEngine.resetIntegrationOverrides(runId);
+}
+
+export async function splitPeak(
+  runId: string,
+  peakIndex: number,
+  splitX: number
+): Promise<DesktopSnapshotDto> {
+  if (isTauriRuntime()) {
+    return invoke<DesktopSnapshotDto>("chrom_split_peak", {
+      runId,
+      peakIndex,
+      splitX,
+    });
+  }
+  return browserDemoEngine.splitPeak(runId, peakIndex, splitX);
+}
+
+export async function mergePeaks(
+  runId: string,
+  firstIndex: number,
+  secondIndex: number
+): Promise<DesktopSnapshotDto> {
+  if (isTauriRuntime()) {
+    return invoke<DesktopSnapshotDto>("chrom_merge_peaks", {
+      runId,
+      firstIndex,
+      secondIndex,
+    });
+  }
+  return browserDemoEngine.mergePeaks(runId, firstIndex, secondIndex);
+}
+
+export async function fitEmgPeak(x: number[], y: number[]): Promise<EmgFit> {
+  if (isTauriRuntime()) {
+    return invoke<EmgFit>("chrom_fit_emg_peak", { x, y });
+  }
+  return browserDemoEngine.fitEmgPeak(x, y);
+}
+
+// ---------- Wave 2: Sequence Batch Table & Processing Methods ----------
+
+export async function getDefaultSequenceBundle(): Promise<DefaultSequenceBundleDto> {
+  if (isTauriRuntime()) {
+    return invoke<DefaultSequenceBundleDto>("chrom_get_default_sequence_bundle");
+  }
+  return browserDemoEngine.getDefaultSequenceBundle();
+}
+
+export async function evaluateSequenceBatch(
+  method: ProcessingMethod,
+  rows: SequenceInjectionRow[]
+): Promise<SequenceBatchReport> {
+  if (isTauriRuntime()) {
+    return invoke<SequenceBatchReport>("chrom_evaluate_sequence_batch", {
+      method,
+      rows,
+    });
+  }
+  return browserDemoEngine.evaluateSequenceBatch(method, rows);
+}
+
+export async function saveMethodDialog(
+  method: ProcessingMethod
+): Promise<string | null> {
+  if (isTauriRuntime()) {
+    return invoke<string | null>("chrom_save_method_dialog", { method });
+  }
+  const fname = `${method.name.replace(/[^a-zA-Z0-9_-]+/g, "_")}.chrommethod.json`;
+  triggerBrowserDownload(JSON.stringify(method, null, 2), fname, "application/json");
+  return fname;
+}
+
+export async function loadMethodDialog(): Promise<ProcessingMethod | null> {
+  if (isTauriRuntime()) {
+    return invoke<ProcessingMethod | null>("chrom_load_method_dialog");
+  }
+  throw new Error("Loading .chrommethod.json from disk requires the ChromSmith Desktop app.");
+}
+
+export async function exportSequenceReportDialog(
+  method: ProcessingMethod,
+  rows: SequenceInjectionRow[],
+  format: "csv" | "json" | "pdf"
+): Promise<string | null> {
+  if (isTauriRuntime()) {
+    return invoke<string | null>("chrom_export_sequence_report_dialog", {
+      method,
+      rows,
+      format,
+    });
+  }
+  const report = browserDemoEngine.evaluateSequenceBatch(method, rows);
+  if (format === "csv") {
+    const fname = `chromsmith_sequence_${method.name}.csv`;
+    triggerBrowserDownload(sequenceReportToCsv(report), fname, "text/csv");
+    return fname;
+  }
+  if (format === "json") {
+    const fname = `chromsmith_sequence_${method.name}.json`;
+    triggerBrowserDownload(JSON.stringify(report, null, 2), fname, "application/json");
+    return fname;
+  }
+  throw new Error("Vector PDF 1.4 sequence reports are generated natively in the ChromSmith Desktop app.");
+}
+
+export function downloadTextFile(content: string, fileName: string, mimeType: string): void {
+  triggerBrowserDownload(content, fileName, mimeType);
+}
+
+// ---------- Wave 2: MS1/MS2 Inspection, Dynamic EIC & Formula/Adduct Matcher ----------
+
+export async function listMsScans(runId: string): Promise<MsScanHeader[]> {
+  if (isTauriRuntime()) {
+    return invoke<MsScanHeader[]>("chrom_list_ms_scans", { runId });
+  }
+  return browserDemoEngine.listMsScans(runId);
+}
+
+export async function readMsSpectrum(
+  runId: string,
+  scanIndex: number,
+  maxPeaks = 8000
+): Promise<MsSpectrumView> {
+  if (isTauriRuntime()) {
+    return invoke<MsSpectrumView>("chrom_read_ms_spectrum", {
+      runId,
+      scanIndex,
+      maxPeaks,
+    });
+  }
+  return browserDemoEngine.readMsSpectrum(runId, scanIndex);
+}
+
+export async function extractEic(
+  runId: string,
+  targetMz: number,
+  ppmTol: number
+): Promise<DesktopSnapshotDto> {
+  if (isTauriRuntime()) {
+    return invoke<DesktopSnapshotDto>("chrom_extract_eic", {
+      runId,
+      targetMz,
+      ppmTol,
+    });
+  }
+  return browserDemoEngine.extractAndAddEic(runId, targetMz, ppmTol);
+}
+
+export async function analyzeFormulaAdducts(params: {
+  formula: string;
+  adductName?: string;
+  runId?: string;
+  scanIndex?: number;
+  tolPpm?: number;
+}): Promise<FormulaAdductReport> {
+  if (isTauriRuntime()) {
+    return invoke<FormulaAdductReport>("chrom_analyze_formula_adducts", {
+      formula: params.formula,
+      adductName: params.adductName ?? null,
+      runId: params.runId ?? null,
+      scanIndex: params.scanIndex ?? null,
+      tolPpm: params.tolPpm ?? 10,
+    });
+  }
+  return browserDemoEngine.analyzeFormulaAdducts(
+    params.formula,
+    params.adductName,
+    params.runId,
+    params.scanIndex,
+    params.tolPpm
+  );
 }
 
 export async function streamAiChat(

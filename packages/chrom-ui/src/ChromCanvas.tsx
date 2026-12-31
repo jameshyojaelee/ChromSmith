@@ -1,8 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
+  CanvasEditTool,
   CanvasSkimOverlay,
   CanvasTrace,
   CanvasWindowHighlight,
+  EditablePeakOverlay,
+  ManualBaselineAnchor,
   ShiftedFraction,
   ViewportSample,
 } from "./types";
@@ -23,6 +26,25 @@ export interface ChromCanvasProps {
   skimOverlays?: CanvasSkimOverlay[];
   /** Optional vertical window highlights (HMW/Monomer/LMW or PDA peak windows). */
   windowHighlights?: CanvasWindowHighlight[];
+  /** Interactive manual peak overlays with draggable start/end handles. */
+  editablePeaks?: EditablePeakOverlay[];
+  selectedPeakIndex?: number | null;
+  onSelectPeak?: (index: number | null) => void;
+  onPeakBoundaryChange?: (
+    peakIndex: number,
+    startX: number,
+    endX: number,
+    commit: boolean
+  ) => void;
+  /** Interactive baseline anchor nodes overriding automatic baseline. */
+  baselineAnchors?: ManualBaselineAnchor[];
+  onBaselineAnchorsChange?: (anchors: ManualBaselineAnchor[], commit: boolean) => void;
+  /** Active canvas editing mode (defaults to "pan"). */
+  editTool?: CanvasEditTool;
+  onAddPeak?: (startX: number, endX: number) => void;
+  onSplitPeak?: (peakIndex: number, splitX: number) => void;
+  /** Synchronized vertical retention-time cursor (e.g., LC-MS scan inspection). */
+  cursorX?: number | null;
   /** When enabled, renders `butterflyTopTrace` upward on top half and primary trace mirrored downward on bottom half. */
   butterflyMode?: boolean;
   butterflyTopTrace?: CanvasTrace;
@@ -162,6 +184,16 @@ export const ChromCanvas: React.FC<ChromCanvasProps> = ({
   baselineSamples,
   skimOverlays,
   windowHighlights,
+  editablePeaks,
+  selectedPeakIndex = null,
+  onSelectPeak,
+  onPeakBoundaryChange,
+  baselineAnchors,
+  onBaselineAnchorsChange,
+  editTool = "pan",
+  onAddPeak,
+  onSplitPeak,
+  cursorX = null,
   butterflyMode = false,
   butterflyTopTrace,
   onViewportChange,
@@ -173,6 +205,15 @@ export const ChromCanvas: React.FC<ChromCanvasProps> = ({
   const [width, setWidth] = useState(860);
   const [hover, setHover] = useState<HoverTelemetry | null>(null);
   const [dragPoolSpan, setDragPoolSpan] = useState<[number, number] | null>(null);
+  const [dragAddSpan, setDragAddSpan] = useState<[number, number] | null>(null);
+  const [draftPeakBounds, setDraftPeakBounds] = useState<{
+    index: number;
+    startX: number;
+    endX: number;
+  } | null>(null);
+  const [draftAnchors, setDraftAnchors] = useState<ManualBaselineAnchor[] | null>(null);
+  const [hoverCursor, setHoverCursor] = useState<string>("crosshair");
+  const yScaleRef = useRef<{ pMin: number; pMax: number }>({ pMin: 0, pMax: 1 });
 
   // Full X extent across all traces
   const fullRange = useMemo<ViewRange>(() => {
@@ -221,7 +262,9 @@ export const ChromCanvas: React.FC<ChromCanvasProps> = ({
 
   const panRef = useRef<{
     active: boolean;
-    mode: "pan" | "pool";
+    mode: "pan" | "pool" | "peak_start" | "peak_end" | "add_peak" | "anchor";
+    peakIndex?: number;
+    anchorIndex?: number;
     startClientX: number;
     startDataX: number;
     startView: ViewRange;
@@ -321,6 +364,7 @@ export const ChromCanvas: React.FC<ChromCanvasProps> = ({
 
       const yPrimaryToPx = (y: number) =>
         PAD_TOP + plotH - ((y - pMin) / Math.max(1e-12, pMax - pMin)) * plotH;
+      yScaleRef.current = { pMin, pMax };
       const ySecondaryToPx = (y: number) =>
         PAD_TOP + plotH - ((y - sMin) / Math.max(1e-12, sMax - sMin)) * plotH;
 
@@ -391,6 +435,19 @@ export const ChromCanvas: React.FC<ChromCanvasProps> = ({
         const b = xToPx(Math.max(dragPoolSpan[0], dragPoolSpan[1]));
         ctx.fillStyle = "rgba(31, 78, 121, 0.18)";
         ctx.fillRect(a, PAD_TOP, Math.max(2, b - a), plotH);
+      }
+
+      // Live drag-to-add peak preview band
+      if (dragAddSpan) {
+        const a = xToPx(Math.min(dragAddSpan[0], dragAddSpan[1]));
+        const b = xToPx(Math.max(dragAddSpan[0], dragAddSpan[1]));
+        ctx.fillStyle = "rgba(21, 128, 61, 0.18)";
+        ctx.fillRect(a, PAD_TOP, Math.max(2, b - a), plotH);
+        ctx.strokeStyle = "#15803d";
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([4, 2]);
+        ctx.strokeRect(a, PAD_TOP + 1, Math.max(2, b - a), plotH - 2);
+        ctx.setLineDash([]);
       }
 
       // 3. Grid lines
@@ -604,6 +661,168 @@ export const ChromCanvas: React.FC<ChromCanvasProps> = ({
             }
           }
         }
+
+        // Interactive Manual Peak Editing overlays (shaded fill, drop lines, draggable handles, labels)
+        if (editablePeaks && editablePeaks.length > 0 && primaryTraces.length > 0) {
+          const trace0 = primaryTraces[0];
+          const baseRef = baselineSamples && baselineSamples.length > 1 ? baselineSamples : null;
+          for (const pk of editablePeaks) {
+            const effStart =
+              draftPeakBounds && draftPeakBounds.index === pk.index
+                ? draftPeakBounds.startX
+                : pk.startX;
+            const effEnd =
+              draftPeakBounds && draftPeakBounds.index === pk.index
+                ? draftPeakBounds.endX
+                : pk.endX;
+            if (effEnd < view.xMin || effStart > view.xMax) continue;
+            const isSel = selectedPeakIndex === pk.index;
+            const fillColor = isSel
+              ? darkMode
+                ? "rgba(59, 130, 246, 0.30)"
+                : "rgba(31, 78, 121, 0.24)"
+              : pk.manualEdited
+                ? darkMode
+                  ? "rgba(245, 158, 11, 0.22)"
+                  : "rgba(217, 119, 6, 0.16)"
+                : darkMode
+                  ? "rgba(59, 130, 246, 0.16)"
+                  : "rgba(31, 78, 121, 0.11)";
+
+            // Shaded integration polygon bounded by signal above baseline
+            ctx.beginPath();
+            const sx1 = xToPx(effStart);
+            const yBaseStart = baseRef ? (interpolateY(baseRef, effStart) ?? 0) : 0;
+            const yBaseEnd = baseRef ? (interpolateY(baseRef, effEnd) ?? 0) : 0;
+            ctx.moveTo(sx1, yPrimaryToPx(yBaseStart));
+            for (let i = 0; i < trace0.samples.length; i++) {
+              const s = trace0.samples[i];
+              if (s.x < effStart) continue;
+              if (s.x > effEnd) break;
+              ctx.lineTo(xToPx(s.x), yPrimaryToPx(s.y));
+            }
+            const sx2 = xToPx(effEnd);
+            ctx.lineTo(sx2, yPrimaryToPx(yBaseEnd));
+            ctx.closePath();
+            ctx.fillStyle = fillColor;
+            ctx.fill();
+
+            // Vertical baseline drop lines at peak start/end
+            const ySigStart = interpolateY(trace0.samples, effStart) ?? yBaseStart;
+            const ySigEnd = interpolateY(trace0.samples, effEnd) ?? yBaseEnd;
+            ctx.save();
+            ctx.strokeStyle = isSel ? "#2563eb" : pk.manualEdited ? "#d97706" : "#475569";
+            ctx.lineWidth = isSel ? 1.8 : 1.1;
+            ctx.setLineDash(pk.separationMode === "perpendicular_drop" ? [4, 2] : [2, 2]);
+            ctx.beginPath();
+            ctx.moveTo(sx1, yPrimaryToPx(yBaseStart));
+            ctx.lineTo(sx1, yPrimaryToPx(ySigStart));
+            ctx.moveTo(sx2, yPrimaryToPx(yBaseEnd));
+            ctx.lineTo(sx2, yPrimaryToPx(ySigEnd));
+            ctx.stroke();
+            ctx.restore();
+
+            // Peak tangent-skim overlay line
+            if (pk.skimCurve && pk.skimCurve.length >= 2) {
+              ctx.save();
+              ctx.strokeStyle = "#d97706";
+              ctx.lineWidth = 1.8;
+              ctx.setLineDash([5, 3]);
+              ctx.beginPath();
+              ctx.moveTo(
+                xToPx(pk.skimCurve[0][0]),
+                yPrimaryToPx(pk.skimCurve[0][1] + (baseRef ? (interpolateY(baseRef, pk.skimCurve[0][0]) ?? 0) : 0))
+              );
+              for (let k = 1; k < pk.skimCurve.length; k++) {
+                const bx = pk.skimCurve[k][0];
+                const by = pk.skimCurve[k][1] + (baseRef ? (interpolateY(baseRef, bx) ?? 0) : 0);
+                ctx.lineTo(xToPx(bx), yPrimaryToPx(by));
+              }
+              ctx.stroke();
+              ctx.restore();
+            }
+
+            // Draggable start/end circular handles
+            if (editTool === "edit_peaks" || isSel) {
+              for (const [hx, hy] of [
+                [sx1, yPrimaryToPx(yBaseStart)],
+                [sx2, yPrimaryToPx(yBaseEnd)],
+              ]) {
+                ctx.fillStyle = isSel ? "#2563eb" : "#d97706";
+                ctx.strokeStyle = bg;
+                ctx.lineWidth = 1.6;
+                ctx.beginPath();
+                ctx.arc(hx, hy, 5.2, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.stroke();
+              }
+            }
+
+            // Apex peak label
+            const ax = xToPx(pk.retentionX);
+            const ay = yPrimaryToPx(interpolateY(trace0.samples, pk.retentionX) ?? 0);
+            if (ax >= PAD_LEFT + 8 && ax <= PAD_LEFT + plotW - 8) {
+              ctx.fillStyle = isSel ? (darkMode ? "#93c5fd" : "#1d4ed8") : text;
+              ctx.font = isSel
+                ? "700 9.5px 'JetBrains Mono', monospace"
+                : "600 9px 'JetBrains Mono', monospace";
+              ctx.textAlign = "center";
+              const shortLbl = pk.label
+                ? `${pk.label} (${pk.areaPercent.toFixed(1)}%)`
+                : `#${pk.index} ${pk.retentionX.toFixed(2)}m · ${pk.areaPercent.toFixed(1)}%`;
+              ctx.fillText(shortLbl, ax, Math.max(PAD_TOP + 11, ay - 8));
+              ctx.textAlign = "left";
+            }
+          }
+        }
+
+        // Draggable Baseline Anchor diamonds
+        const shownAnchors = draftAnchors ?? baselineAnchors;
+        if (shownAnchors && shownAnchors.length > 0) {
+          for (const a of shownAnchors) {
+            if (a.x < view.xMin || a.x > view.xMax) continue;
+            const ax = xToPx(a.x);
+            const ay = yPrimaryToPx(a.y);
+            ctx.fillStyle = "#0891b2";
+            ctx.strokeStyle = bg;
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.moveTo(ax, ay - 6);
+            ctx.lineTo(ax + 6, ay);
+            ctx.lineTo(ax, ay + 6);
+            ctx.lineTo(ax - 6, ay);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+          }
+        }
+      }
+
+      // Synchronized RT cursor (e.g., LC-MS MS1/MS2 scan inspection)
+      if (cursorX !== null && Number.isFinite(cursorX) && cursorX >= view.xMin && cursorX <= view.xMax) {
+        const cx = xToPx(cursorX);
+        ctx.save();
+        ctx.strokeStyle = "#dc2626";
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([4, 2]);
+        ctx.beginPath();
+        ctx.moveTo(cx, PAD_TOP);
+        ctx.lineTo(cx, PAD_TOP + plotH);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Split guide line in split_peak tool
+      if (editTool === "split_peak" && hover) {
+        ctx.save();
+        ctx.strokeStyle = "#7c3aed";
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(hover.canvasX, PAD_TOP);
+        ctx.lineTo(hover.canvasX, PAD_TOP + plotH);
+        ctx.stroke();
+        ctx.restore();
       }
 
       // Crosshair
@@ -723,6 +942,14 @@ export const ChromCanvas: React.FC<ChromCanvasProps> = ({
     butterflyTopTrace,
     hover,
     dragPoolSpan,
+    dragAddSpan,
+    editablePeaks,
+    draftPeakBounds,
+    selectedPeakIndex,
+    baselineAnchors,
+    draftAnchors,
+    editTool,
+    cursorX,
     xLabel,
     primaryYLabel,
     secondaryYLabel,
@@ -756,13 +983,101 @@ export const ChromCanvas: React.FC<ChromCanvasProps> = ({
     [pxToX, view, fullRange]
   );
 
+  const hitTestHandle = useCallback(
+    (mx: number, my: number): { kind: "peak_start" | "peak_end"; peakIndex: number } | { kind: "anchor"; anchorIndex: number } | null => {
+      if (butterflyMode) return null;
+      const { pMin, pMax } = yScaleRef.current;
+      const yToPx = (y: number) => PAD_TOP + plotH - ((y - pMin) / Math.max(1e-12, pMax - pMin)) * plotH;
+      const activeAnchors = draftAnchors ?? baselineAnchors;
+      if (activeAnchors && (editTool === "baseline_anchors" || editTool === "edit_peaks")) {
+        for (let i = 0; i < activeAnchors.length; i++) {
+          const ax = xToPx(activeAnchors[i].x);
+          const ay = yToPx(activeAnchors[i].y);
+          if (Math.hypot(mx - ax, my - ay) <= 9) {
+            return { kind: "anchor", anchorIndex: i };
+          }
+        }
+      }
+      if (editablePeaks && onPeakBoundaryChange && (editTool === "edit_peaks" || editTool === "pan")) {
+        const baseRef = baselineSamples && baselineSamples.length > 1 ? baselineSamples : null;
+        for (const pk of editablePeaks) {
+          if (editTool === "pan" && selectedPeakIndex !== pk.index) continue;
+          const sx1 = xToPx(pk.startX);
+          const sx2 = xToPx(pk.endX);
+          const sy1 = yToPx(baseRef ? (interpolateY(baseRef, pk.startX) ?? 0) : 0);
+          const sy2 = yToPx(baseRef ? (interpolateY(baseRef, pk.endX) ?? 0) : 0);
+          if (Math.hypot(mx - sx1, my - sy1) <= 10 || (editTool === "edit_peaks" && Math.abs(mx - sx1) <= 6)) {
+            return { kind: "peak_start", peakIndex: pk.index };
+          }
+          if (Math.hypot(mx - sx2, my - sy2) <= 10 || (editTool === "edit_peaks" && Math.abs(mx - sx2) <= 6)) {
+            return { kind: "peak_end", peakIndex: pk.index };
+          }
+        }
+      }
+      return null;
+    },
+    [butterflyMode, plotH, xToPx, draftAnchors, baselineAnchors, editablePeaks, onPeakBoundaryChange, baselineSamples, editTool, selectedPeakIndex]
+  );
+
   const handleMouseDown = useCallback(
     (e: React.MouseEvent<HTMLCanvasElement>) => {
       const rect = e.currentTarget.getBoundingClientRect();
       const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
       const dataX = pxToX(mx);
 
-      if (e.shiftKey && fractions && fractions.length > 0 && onPoolSelectionChange) {
+      const handle = hitTestHandle(mx, my);
+      if (handle?.kind === "anchor") {
+        panRef.current = {
+          active: true,
+          mode: "anchor",
+          anchorIndex: handle.anchorIndex,
+          startClientX: e.clientX,
+          startDataX: dataX,
+          startView: view,
+        };
+        setDraftAnchors([...(baselineAnchors ?? [])]);
+        return;
+      }
+      if (handle && (handle.kind === "peak_start" || handle.kind === "peak_end")) {
+        const pk = editablePeaks?.find((p) => p.index === handle.peakIndex);
+        if (pk) {
+          onSelectPeak?.(pk.index);
+          setDraftPeakBounds({ index: pk.index, startX: pk.startX, endX: pk.endX });
+          panRef.current = {
+            active: true,
+            mode: handle.kind,
+            peakIndex: pk.index,
+            startClientX: e.clientX,
+            startDataX: dataX,
+            startView: view,
+          };
+          return;
+        }
+      }
+
+      if (editTool === "add_peak" && onAddPeak) {
+        panRef.current = {
+          active: true,
+          mode: "add_peak",
+          startClientX: e.clientX,
+          startDataX: dataX,
+          startView: view,
+        };
+        setDragAddSpan([dataX, dataX]);
+      } else if (editTool === "baseline_anchors" && onBaselineAnchorsChange) {
+        const { pMin, pMax } = yScaleRef.current;
+        const dataY = pMin + ((PAD_TOP + plotH - my) / Math.max(1, plotH)) * (pMax - pMin);
+        const next = [...(baselineAnchors ?? []), { x: dataX, y: dataY }].sort(
+          (a, b) => a.x - b.x
+        );
+        onBaselineAnchorsChange(next, true);
+      } else if (editTool === "split_peak" && onSplitPeak && editablePeaks) {
+        const hit = editablePeaks.find((pk) => dataX > pk.startX && dataX < pk.endX);
+        if (hit) {
+          onSplitPeak(hit.index, dataX);
+        }
+      } else if (e.shiftKey && fractions && fractions.length > 0 && onPoolSelectionChange) {
         panRef.current = {
           active: true,
           mode: "pool",
@@ -781,7 +1096,21 @@ export const ChromCanvas: React.FC<ChromCanvasProps> = ({
         };
       }
     },
-    [pxToX, fractions, onPoolSelectionChange, view]
+    [
+      pxToX,
+      hitTestHandle,
+      baselineAnchors,
+      editablePeaks,
+      onSelectPeak,
+      editTool,
+      onAddPeak,
+      onBaselineAnchorsChange,
+      onSplitPeak,
+      plotH,
+      fractions,
+      onPoolSelectionChange,
+      view,
+    ]
   );
 
   const handleMouseMove = useCallback(
@@ -794,6 +1123,36 @@ export const ChromCanvas: React.FC<ChromCanvasProps> = ({
       if (panRef.current.active) {
         if (panRef.current.mode === "pool") {
           setDragPoolSpan([panRef.current.startDataX, dataX]);
+        } else if (panRef.current.mode === "add_peak") {
+          setDragAddSpan([panRef.current.startDataX, dataX]);
+        } else if (panRef.current.mode === "peak_start" && panRef.current.peakIndex != null) {
+          const pk = editablePeaks?.find((p) => p.index === panRef.current.peakIndex);
+          if (pk) {
+            const clamped = Math.max(fullRange.xMin, Math.min(dataX, pk.endX - 1e-4));
+            setDraftPeakBounds({ index: pk.index, startX: clamped, endX: pk.endX });
+            onPeakBoundaryChange?.(pk.index, clamped, pk.endX, false);
+          }
+        } else if (panRef.current.mode === "peak_end" && panRef.current.peakIndex != null) {
+          const pk = editablePeaks?.find((p) => p.index === panRef.current.peakIndex);
+          if (pk) {
+            const clamped = Math.min(fullRange.xMax, Math.max(dataX, pk.startX + 1e-4));
+            setDraftPeakBounds({ index: pk.index, startX: pk.startX, endX: clamped });
+            onPeakBoundaryChange?.(pk.index, pk.startX, clamped, false);
+          }
+        } else if (panRef.current.mode === "anchor" && panRef.current.anchorIndex != null) {
+          const { pMin, pMax } = yScaleRef.current;
+          const dataY = pMin + ((PAD_TOP + plotH - my) / Math.max(1, plotH)) * (pMax - pMin);
+          setDraftAnchors((prev) => {
+            if (!prev) return prev;
+            const copy = [...prev];
+            if (copy[panRef.current.anchorIndex!]) {
+              copy[panRef.current.anchorIndex!] = {
+                x: Math.max(fullRange.xMin, Math.min(fullRange.xMax, dataX)),
+                y: dataY,
+              };
+            }
+            return copy;
+          });
         } else {
           const dxPx = e.clientX - panRef.current.startClientX;
           const span = panRef.current.startView.xMax - panRef.current.startView.xMin;
@@ -810,6 +1169,13 @@ export const ChromCanvas: React.FC<ChromCanvasProps> = ({
           }
           setView({ xMin: nextMin, xMax: nextMax });
         }
+      } else {
+        const hit = hitTestHandle(mx, my);
+        if (hit?.kind === "peak_start" || hit?.kind === "peak_end") setHoverCursor("ew-resize");
+        else if (hit?.kind === "anchor") setHoverCursor("move");
+        else if (editTool === "split_peak") setHoverCursor("col-resize");
+        else if (editTool === "add_peak" || editTool === "baseline_anchors") setHoverCursor("cell");
+        else setHoverCursor("crosshair");
       }
 
       if (mx >= PAD_LEFT && mx <= PAD_LEFT + plotW && my >= PAD_TOP && my <= PAD_TOP + plotH) {
@@ -840,7 +1206,19 @@ export const ChromCanvas: React.FC<ChromCanvasProps> = ({
         setHover(null);
       }
     },
-    [pxToX, plotW, plotH, fullRange, traces, butterflyTopTrace, fractions]
+    [
+      pxToX,
+      plotW,
+      plotH,
+      fullRange,
+      traces,
+      butterflyTopTrace,
+      fractions,
+      editablePeaks,
+      onPeakBoundaryChange,
+      hitTestHandle,
+      editTool,
+    ]
   );
 
   const handleMouseUp = useCallback(
@@ -850,7 +1228,30 @@ export const ChromCanvas: React.FC<ChromCanvasProps> = ({
       const rect = e.currentTarget.getBoundingClientRect();
       const dataX = pxToX(e.clientX - rect.left);
 
-      if (panRef.current.mode === "pool" && fractions && onPoolSelectionChange) {
+      if (panRef.current.mode === "peak_start" || panRef.current.mode === "peak_end") {
+        if (draftPeakBounds && onPeakBoundaryChange) {
+          onPeakBoundaryChange(
+            draftPeakBounds.index,
+            draftPeakBounds.startX,
+            draftPeakBounds.endX,
+            true
+          );
+        }
+        setDraftPeakBounds(null);
+      } else if (panRef.current.mode === "anchor") {
+        if (draftAnchors && onBaselineAnchorsChange) {
+          const sorted = [...draftAnchors].sort((a, b) => a.x - b.x);
+          onBaselineAnchorsChange(sorted, true);
+        }
+        setDraftAnchors(null);
+      } else if (panRef.current.mode === "add_peak" && dragAddSpan && onAddPeak) {
+        const lo = Math.min(dragAddSpan[0], dragAddSpan[1]);
+        const hi = Math.max(dragAddSpan[0], dragAddSpan[1]);
+        if (hi - lo > (view.xMax - view.xMin) * 0.004) {
+          onAddPeak(lo, hi);
+        }
+        setDragAddSpan(null);
+      } else if (panRef.current.mode === "pool" && fractions && onPoolSelectionChange) {
         const lo = Math.min(panRef.current.startDataX, dataX);
         const hi = Math.max(panRef.current.startDataX, dataX);
         const picked = fractions
@@ -861,6 +1262,10 @@ export const ChromCanvas: React.FC<ChromCanvasProps> = ({
         }
         setDragPoolSpan(null);
       } else if (movedPx < 4) {
+        if (editablePeaks && onSelectPeak && editTool !== "split_peak") {
+          const hitPk = editablePeaks.find((pk) => dataX >= pk.startX && dataX <= pk.endX);
+          if (hitPk) onSelectPeak(hitPk.index);
+        }
         // Click on a fraction tube toggles it in/out of the pool!
         if (fractions && onPoolSelectionChange) {
           const hit = fractions.find(
@@ -880,12 +1285,40 @@ export const ChromCanvas: React.FC<ChromCanvasProps> = ({
       }
       panRef.current.active = false;
     },
-    [pxToX, fractions, onPoolSelectionChange, selectedFractionIds, onClickX]
+    [
+      pxToX,
+      draftPeakBounds,
+      onPeakBoundaryChange,
+      draftAnchors,
+      onBaselineAnchorsChange,
+      dragAddSpan,
+      onAddPeak,
+      view,
+      fractions,
+      onPoolSelectionChange,
+      editablePeaks,
+      onSelectPeak,
+      editTool,
+      selectedFractionIds,
+      onClickX,
+    ]
   );
 
-  const handleDoubleClick = useCallback(() => {
-    setView(fullRange);
-  }, [fullRange]);
+  const handleDoubleClick = useCallback(
+    (e: React.MouseEvent<HTMLCanvasElement>) => {
+      if (baselineAnchors && onBaselineAnchorsChange) {
+        const rect = e.currentTarget.getBoundingClientRect();
+        const hit = hitTestHandle(e.clientX - rect.left, e.clientY - rect.top);
+        if (hit?.kind === "anchor") {
+          const next = baselineAnchors.filter((_, idx) => idx !== hit.anchorIndex);
+          onBaselineAnchorsChange(next, true);
+          return;
+        }
+      }
+      setView(fullRange);
+    },
+    [baselineAnchors, onBaselineAnchorsChange, hitTestHandle, fullRange]
+  );
 
   return (
     <div
@@ -901,6 +1334,9 @@ export const ChromCanvas: React.FC<ChromCanvasProps> = ({
         onMouseLeave={() => {
           panRef.current.active = false;
           setDragPoolSpan(null);
+          setDragAddSpan(null);
+          setDraftPeakBounds(null);
+          setDraftAnchors(null);
           setHover(null);
         }}
         onDoubleClick={handleDoubleClick}
@@ -908,7 +1344,7 @@ export const ChromCanvas: React.FC<ChromCanvasProps> = ({
           display: "block",
           width: "100%",
           height: `${height}px`,
-          cursor: panRef.current.active ? "grabbing" : "crosshair",
+          cursor: panRef.current.active ? "grabbing" : hoverCursor,
           borderRadius: 8,
         }}
       />

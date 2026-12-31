@@ -11,7 +11,7 @@ import {
   listDemos,
   loadDemo,
   openFilePath,
-  pickAndOpenFile,
+  pickAndOpenFiles,
   redo,
   saveArchiveDialog,
   setActiveRun,
@@ -21,12 +21,13 @@ import {
 import type { Modality, SecOverlayConfig } from "@chromsmith/ui";
 import { PurificationView } from "./components/PurificationView";
 import { ChiralHplcView } from "./components/ChiralHplcView";
+import { SequenceBatchView } from "./components/SequenceBatchView";
 import { SecBatchView } from "./components/SecBatchView";
 import { PdaLcMsView } from "./components/PdaLcMsView";
 import { AiCopilotDrawer } from "./components/AiCopilotDrawer";
 import { HandoffModal } from "./components/HandoffModal";
 
-type StudioTab = "purification" | "chiral" | "sec" | "pda";
+type StudioTab = "purification" | "chiral" | "sequence" | "sec" | "pda";
 
 export const App: React.FC = () => {
   const [tab, setTab] = useState<StudioTab>("purification");
@@ -99,6 +100,7 @@ export const App: React.FC = () => {
     setSnapshot(snap);
     if (slug === "his_sec_protein_purification") setTab("purification");
     else if (slug === "chiral_rider_butterfly") setTab("chiral");
+    else if (slug === "analytical_sequence_batch") setTab("sequence");
     else if (slug === "igg_sec_6run_stress" || slug === "wls_6point_calibration")
       setTab("sec");
     else if (slug === "pda_coeluting_saturation") setTab("pda");
@@ -122,19 +124,26 @@ export const App: React.FC = () => {
 
   const handleOpenDialog = useCallback(async () => {
     try {
-      const snap = await pickAndOpenFile();
+      const prevCount = snapshot?.runs.length ?? 0;
+      const snap = await pickAndOpenFiles();
       if (!snap) return;
       setSnapshot(snap);
       setFileAlert(null);
-      setStatusNotice(`Opened ${snap.activeRun?.title ?? "run"}`);
-      if (snap.activeRun?.modality === "lc_ms") setTab("pda");
+      const added = Math.max(1, snap.runs.length - prevCount);
+      setStatusNotice(
+        added > 1
+          ? `Opened batch of ${added} runs (${snap.runs.length} total)`
+          : `Opened ${snap.activeRun?.title ?? "run"}`
+      );
+      if (added >= 3) setTab("sequence");
+      else if (snap.activeRun?.modality === "lc_ms") setTab("pda");
       else if (snap.activeRun?.modality === "chiral_hplc") setTab("chiral");
       else if (snap.activeRun?.modality === "biologics_sec") setTab("sec");
       else setTab("purification");
     } catch (err) {
       setFileAlert(err instanceof Error ? err.message : String(err));
     }
-  }, []);
+  }, [snapshot?.runs.length]);
 
   const handleSaveArchive = useCallback(async () => {
     try {
@@ -149,11 +158,22 @@ export const App: React.FC = () => {
   }, []);
 
   const handleExportPdf = useCallback(async () => {
-    if (tab === "pda") {
-      setFileAlert("Vector PDF 1.4 export is available for Purification, Chiral HPLC, and Biologics SEC tabs.");
+    if (tab === "pda" || tab === "sequence") {
+      setFileAlert(
+        tab === "sequence"
+          ? "Use 'Export Vector PDF' inside the Sequence Batch tab to export the batch report with your edited method & rows."
+          : "Vector PDF 1.4 export is available for Purification, Analytical/Chiral HPLC, Sequence Batch, and Biologics SEC tabs."
+      );
       return;
     }
-    const kind = tab === "chiral" ? "chiral" : tab === "sec" ? "sec" : "purification";
+    const kind =
+      tab === "chiral"
+        ? snapshot?.activeRun?.modality === "chiral_hplc"
+          ? "chiral"
+          : "analytical"
+        : tab === "sec"
+          ? "sec"
+          : "purification";
     try {
       const saved = await exportFigureDialog(kind, "pdf", {
         autoTangentSkim: tab === "chiral" ? autoTangentSkim : undefined,
@@ -166,7 +186,7 @@ export const App: React.FC = () => {
     } catch (err) {
       setFileAlert(err instanceof Error ? err.message : String(err));
     }
-  }, [tab, autoTangentSkim, secConfig]);
+  }, [tab, snapshot?.activeRun?.modality, autoTangentSkim, secConfig]);
 
   const handleUndo = useCallback(async () => {
     const snap = await undo();
@@ -236,9 +256,9 @@ export const App: React.FC = () => {
         <div className="brand-group">
           <div className="brand-mark">CS</div>
           <div>
-            <div className="brand-title">ChromSmith v0.1</div>
+            <div className="brand-title">ChromSmith v0.2-dev</div>
             <div className="brand-sub">
-              {isTauriRuntime() ? "Native Rust + osi-ms-core" : "120 Hz Browser Studio Preview"}
+              {isTauriRuntime() ? "Native Rust + osi-ms-core + ruzstd" : "120 Hz Browser Studio Preview"}
             </div>
           </div>
         </div>
@@ -246,10 +266,11 @@ export const App: React.FC = () => {
         <nav className="mode-tabs" role="tablist" aria-label="ChromSmith Studio Modes">
           {(
             [
-              ["purification", "1. Protein Purification"],
-              ["chiral", "2. Chiral & Analytical HPLC"],
-              ["sec", "3. Biologics SEC & Calibration"],
-              ["pda", "4. 3D PDA & LC-MS"],
+              ["purification", "1. Purification"],
+              ["chiral", "2. Analytical & Chiral"],
+              ["sequence", "3. Sequence Batch"],
+              ["sec", "4. Biologics SEC"],
+              ["pda", "5. 3D PDA & LC-MS"],
             ] as [StudioTab, string][]
           ).map(([id, label]) => (
             <button
@@ -269,10 +290,10 @@ export const App: React.FC = () => {
           <button
             type="button"
             className="btn btn-sm"
-            title="Open chromatogram (Cmd/Ctrl+O)"
+            title="Open single or batch chromatograms (Cmd/Ctrl+O)"
             onClick={() => void handleOpenDialog()}
           >
-            Open
+            Open Files
           </button>
           <button
             type="button"
@@ -336,7 +357,7 @@ export const App: React.FC = () => {
         {/* Left Sidebar: Dirty Wet-Lab Demos & Loaded Runs */}
         <aside className="sidebar-pane" style={{ width: leftWidth }}>
           <div>
-            <div className="section-label">5 Dirty Wet-Lab Demos</div>
+            <div className="section-label">{demos.length} Dirty Wet-Lab Demos</div>
             <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
               {demos.map((d) => (
                 <button
@@ -522,6 +543,13 @@ export const App: React.FC = () => {
               darkMode={darkMode}
             />
           )}
+          {snapshot && tab === "sequence" && (
+            <SequenceBatchView
+              snapshot={snapshot}
+              onSnapshotUpdate={setSnapshot}
+              darkMode={darkMode}
+            />
+          )}
           {snapshot && tab === "sec" && (
             <SecBatchView
               snapshot={snapshot}
@@ -569,7 +597,7 @@ export const App: React.FC = () => {
       <footer className="studio-footer">
         <span className="posture-badge">{POSTURE_NOTICE}</span>
         <span>
-          ChromSmith v0.1.0 · MIT Clean-Room · OSI Handoffs (pStash :47821 · SigCurve :47841 ·
+          ChromSmith v0.2-dev · MIT Clean-Room · OSI Handoffs (pStash :47821 · SigCurve :47841 ·
           Pixelogy :47851 · FigSmith :47861)
         </span>
       </footer>

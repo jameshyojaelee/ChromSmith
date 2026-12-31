@@ -2,25 +2,46 @@ import {
   METHOD_CONVENTION_BADGES,
   POSTURE_NOTICE,
   type A260A280Result,
+  type BaselineMethod,
   type CalibrationLevel,
   type CalibrationResult,
   type CalibrationWeighting,
   type ChiralEeResult,
+  type ChromChannel,
   type ChromRun,
   type ColumnMetadata,
+  type DefaultSequenceBundleDto,
   type DemoDescriptor,
   type DesktopSnapshotDto,
+  type EmgFit,
+  type FormulaAdductReport,
   type MethodConvention,
   type Modality,
+  type MsScanHeader,
+  type MsSpectrumView,
   type PdaHomogeneityResult,
   type PoolYieldReportDto,
   type PoolYieldResult,
+  type ProcessingMethod,
+  type RunIntegrationOverrides,
+  type RunIntegrationReport,
   type SecMwEstimate,
   type SecOverlayConfig,
   type SecStandardPoint,
   type SecStressOverlayResult,
+  type SequenceBatchReport,
+  type SequenceInjectionRow,
   type ShiftedFraction,
 } from "@chromsmith/ui";
+import {
+  analyzeFormulaAdductsBrowser,
+  buildAnalyticalSequenceDemo,
+  buildDemoPdaHrmsSpectra,
+  evaluateSequenceBatchBrowser,
+  fitEmgBrowser,
+  integrateRunBrowser,
+  peaksToManualSpecsBrowser,
+} from "./browserV02Helpers";
 
 const SEC_MW_LABEL = "Apparent Globular MW (SEC-UV, Stokes-equivalent)";
 const PDA_HOMOGENEITY_LABEL =
@@ -137,6 +158,14 @@ export const DEMO_DESCRIPTORS: DemoDescriptor[] = [
     modality: "analytical_hplc",
     highlights:
       "0.5-1000 ng/mL calibration series with constant %RSD demonstrating 1/x^2 WLS accuracy at LOQ vs OLS.",
+  },
+  {
+    id: "analytical_sequence_batch",
+    slug: "analytical_sequence_batch",
+    title: "12-Injection Analytical Sequence Batch (Blanks, Cal, QCs, Unknowns)",
+    modality: "analytical_hplc",
+    highlights:
+      "Pre/post carryover blanks, 5-point 1/x^2 WLS + ISTD, QC Low/High (+/-15%), duplicate unknowns + 5x dilution check, and RT drift.",
   },
 ];
 
@@ -562,17 +591,22 @@ class BrowserDemoEngine {
   private delayVolumeMl = 0.45;
   private selectedPoolFractions: string[] = ["C1", "C2", "C3", "C4"];
   private convention: MethodConvention = "usp621_harmonized";
+  private integrationOverrides: Record<string, RunIntegrationOverrides> = {};
+  private msSpectraByRun: Record<string, MsSpectrumView[]> = {};
+  private sequenceBundle: DefaultSequenceBundleDto | null = null;
   private undoStack: Array<{
     activeRunId: string | null;
     delayVolumeMl: number;
     selectedPoolFractions: string[];
     convention: MethodConvention;
+    integrationOverrides: Record<string, RunIntegrationOverrides>;
   }> = [];
   private redoStack: Array<{
     activeRunId: string | null;
     delayVolumeMl: number;
     selectedPoolFractions: string[];
     convention: MethodConvention;
+    integrationOverrides: Record<string, RunIntegrationOverrides>;
   }> = [];
 
   constructor() {
@@ -588,6 +622,7 @@ class BrowserDemoEngine {
       delayVolumeMl: this.delayVolumeMl,
       selectedPoolFractions: [...this.selectedPoolFractions],
       convention: this.convention,
+      integrationOverrides: structuredClone(this.integrationOverrides),
     });
     this.redoStack = [];
   }
@@ -606,6 +641,7 @@ class BrowserDemoEngine {
         delay_volume_ml: this.delayVolumeMl,
         selected_pool_fractions: [...this.selectedPoolFractions],
         convention: this.convention,
+        integration_overrides: structuredClone(this.integrationOverrides),
       },
       runs: this.runs.map((r) => ({
         id: r.id,
@@ -664,6 +700,7 @@ class BrowserDemoEngine {
     } else if (slug === "pda_coeluting_saturation") {
       const r = buildPdaDemo();
       this.addRun(r);
+      this.msSpectraByRun[r.id] = buildDemoPdaHrmsSpectra();
       this.activeRunId = r.id;
       this.delayVolumeMl = 0;
     } else if (slug === "wls_6point_calibration") {
@@ -673,6 +710,12 @@ class BrowserDemoEngine {
       r.title = "6-Point Bioanalytical Calibration Standards (0.5-1000 ng/mL)";
       this.addRun(r);
       this.activeRunId = r.id;
+    } else if (slug === "analytical_sequence_batch") {
+      const { runs, bundle } = buildAnalyticalSequenceDemo();
+      for (const r of runs) this.addRun(r);
+      this.sequenceBundle = bundle;
+      this.activeRunId = runs[5]?.id ?? runs[0].id;
+      this.delayVolumeMl = 0;
     }
     return this.getSnapshot();
   }
@@ -703,11 +746,13 @@ class BrowserDemoEngine {
         delayVolumeMl: this.delayVolumeMl,
         selectedPoolFractions: [...this.selectedPoolFractions],
         convention: this.convention,
+        integrationOverrides: structuredClone(this.integrationOverrides),
       });
       this.activeRunId = prev.activeRunId;
       this.delayVolumeMl = prev.delayVolumeMl;
       this.selectedPoolFractions = [...prev.selectedPoolFractions];
       this.convention = prev.convention;
+      this.integrationOverrides = structuredClone(prev.integrationOverrides);
     }
     return this.getSnapshot();
   }
@@ -720,11 +765,13 @@ class BrowserDemoEngine {
         delayVolumeMl: this.delayVolumeMl,
         selectedPoolFractions: [...this.selectedPoolFractions],
         convention: this.convention,
+        integrationOverrides: structuredClone(this.integrationOverrides),
       });
       this.activeRunId = next.activeRunId;
       this.delayVolumeMl = next.delayVolumeMl;
       this.selectedPoolFractions = [...next.selectedPoolFractions];
       this.convention = next.convention;
+      this.integrationOverrides = structuredClone(next.integrationOverrides);
     }
     return this.getSnapshot();
   }
@@ -1379,6 +1426,192 @@ class BrowserDemoEngine {
     <text x="70" y="362" font-size="10" fill="#64748b">${POSTURE_NOTICE}</text>
   </g>
 </svg>`;
+  }
+
+  // ---------- Wave 2: Manual Peak Editing, Sequence Batch & MS1/MS2 Preview ----------
+
+  analyzeRunIntegration(
+    runId?: string,
+    channelId?: string,
+    _baselineMethod?: BaselineMethod
+  ): RunIntegrationReport {
+    const targetId = runId ?? this.activeRunId ?? this.runs[0]?.id;
+    const run = this.runs.find((r) => r.id === targetId);
+    if (!run) throw new Error(`Run '${targetId}' not found`);
+    return integrateRunBrowser(
+      run,
+      this.convention,
+      this.integrationOverrides[run.id],
+      channelId
+    );
+  }
+
+  setIntegrationOverrides(
+    runId: string,
+    overrides: RunIntegrationOverrides
+  ): DesktopSnapshotDto {
+    this.pushUndo();
+    this.integrationOverrides[runId] = structuredClone(overrides);
+    return this.getSnapshot();
+  }
+
+  resetIntegrationOverrides(runId: string): DesktopSnapshotDto {
+    this.pushUndo();
+    delete this.integrationOverrides[runId];
+    return this.getSnapshot();
+  }
+
+  splitPeak(runId: string, peakIndex: number, splitX: number): DesktopSnapshotDto {
+    let ov = this.integrationOverrides[runId]
+      ? structuredClone(this.integrationOverrides[runId])
+      : { baseline_anchors: [], peaks: [] };
+    if (ov.peaks.length === 0) {
+      const rep = this.analyzeRunIntegration(runId);
+      ov.channel_id = rep.channel_id;
+      ov.peaks = peaksToManualSpecsBrowser(rep.summary);
+    }
+    const target = ov.peaks[peakIndex];
+    if (!target || splitX <= target.start_x || splitX >= target.end_x) {
+      throw new Error("splitX must lie strictly inside peak bounds");
+    }
+    const left = { ...target, id: `${target.id}_a`, end_x: splitX, mode: "perpendicular_drop" as const };
+    const right = { ...target, id: `${target.id}_b`, start_x: splitX, mode: "perpendicular_drop" as const };
+    ov.peaks.splice(peakIndex, 1, left, right);
+    return this.setIntegrationOverrides(runId, ov);
+  }
+
+  mergePeaks(runId: string, firstIndex: number, secondIndex: number): DesktopSnapshotDto {
+    let ov = this.integrationOverrides[runId]
+      ? structuredClone(this.integrationOverrides[runId])
+      : { baseline_anchors: [], peaks: [] };
+    if (ov.peaks.length === 0) {
+      const rep = this.analyzeRunIntegration(runId);
+      ov.channel_id = rep.channel_id;
+      ov.peaks = peaksToManualSpecsBrowser(rep.summary);
+    }
+    const lo = Math.min(firstIndex, secondIndex);
+    const hi = Math.max(firstIndex, secondIndex);
+    if (lo < 0 || hi >= ov.peaks.length || lo === hi) {
+      throw new Error("invalid peak merge indices");
+    }
+    const merged = {
+      ...ov.peaks[lo],
+      id: `${ov.peaks[lo].id}_merged`,
+      start_x: Math.min(ov.peaks[lo].start_x, ov.peaks[hi].start_x),
+      end_x: Math.max(ov.peaks[lo].end_x, ov.peaks[hi].end_x),
+    };
+    ov.peaks.splice(lo, hi - lo + 1, merged);
+    return this.setIntegrationOverrides(runId, ov);
+  }
+
+  fitEmgPeak(x: number[], y: number[]): EmgFit {
+    return fitEmgBrowser(x, y);
+  }
+
+  getDefaultSequenceBundle(): DefaultSequenceBundleDto {
+    if (this.sequenceBundle) return structuredClone(this.sequenceBundle);
+    return {
+      method: {
+        format_version: "chromsmith-method.v1",
+        name: "Custom Sequence Method",
+        description: "Editable processing method template.",
+        baseline_method: { method: "ar_pls", lambda: 1e5, max_iter: 40, tol: 1e-4 },
+        convention: this.convention,
+        auto_tangent_skim: true,
+        calibration_weighting: "inv_x2",
+        targets: [
+          {
+            name: "Analyte_1",
+            expected_rt_min: 4.2,
+            rt_tolerance_min: 0.35,
+            is_istd: false,
+            concentration_unit: "ng/mL",
+          },
+        ],
+        qc_acceptance_pct: 15,
+        lloq_acceptance_pct: 20,
+        max_carryover_pct_of_lloq: 20,
+        posture_notice: POSTURE_NOTICE,
+      },
+      rows: this.runs.map((r) => ({
+        run_id: r.id,
+        sample_name: r.title,
+        role: r.sample.is_blank ? "blank" : "unknown",
+        dilution_factor: 1,
+        is_lloq: false,
+        enabled: true,
+      })),
+    };
+  }
+
+  evaluateSequenceBatch(
+    method: ProcessingMethod,
+    rows: SequenceInjectionRow[]
+  ): SequenceBatchReport {
+    return evaluateSequenceBatchBrowser(
+      this.runs,
+      method,
+      rows,
+      this.integrationOverrides,
+      (lvls, w) => this.fitCalibration(lvls, w)
+    );
+  }
+
+  listMsScans(runId: string): MsScanHeader[] {
+    return (this.msSpectraByRun[runId] ?? []).map((s) => s.header);
+  }
+
+  readMsSpectrum(runId: string, scanIndex: number): MsSpectrumView {
+    const specs = this.msSpectraByRun[runId] ?? [];
+    const hit = specs.find((s) => s.header.index === scanIndex) ?? specs[scanIndex];
+    if (!hit) throw new Error(`MS scan #${scanIndex} not found on '${runId}'`);
+    return structuredClone(hit);
+  }
+
+  extractAndAddEic(runId: string, targetMz: number, ppmTol: number): DesktopSnapshotDto {
+    const run = this.runs.find((r) => r.id === runId);
+    const specs = (this.msSpectraByRun[runId] ?? []).filter((s) => s.header.ms_level === 1);
+    if (!run || specs.length === 0) {
+      throw new Error(`No MS1 spectra available on '${runId}' for EIC extraction`);
+    }
+    const halfDa = targetMz * ppmTol * 1e-6;
+    const ch: ChromChannel = {
+      id: `eic_${targetMz.toFixed(4)}`,
+      name: `EIC m/z ${targetMz.toFixed(4)} (±${ppmTol.toFixed(1)} ppm)`,
+      kind: { type: "eic", target_mz: targetMz, ppm_tol: ppmTol },
+      x_unit: "minutes",
+      y_unit: "counts",
+      x: specs.map((s) => s.header.retention_time_min),
+      y: specs.map((s) =>
+        s.mz.reduce(
+          (sum, m, i) => (Math.abs(m - targetMz) <= halfDa ? sum + s.intensities[i] : sum),
+          0
+        )
+      ),
+    };
+    run.channels = run.channels.filter((c) => c.id !== ch.id);
+    run.channels.push(ch);
+    return this.getSnapshot();
+  }
+
+  analyzeFormulaAdducts(
+    formula: string,
+    adductName?: string,
+    runId?: string,
+    scanIndex?: number,
+    tolPpm = 10
+  ): FormulaAdductReport {
+    const spec =
+      runId != null && scanIndex != null
+        ? (() => {
+            try {
+              return this.readMsSpectrum(runId, scanIndex);
+            } catch {
+              return null;
+            }
+          })()
+        : null;
+    return analyzeFormulaAdductsBrowser(formula, adductName, spec, tolPpm);
   }
 
   exportHandoff(target: string, loadVolumeUl = 10, figureKind = "purification") {
