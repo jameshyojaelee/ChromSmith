@@ -9,7 +9,7 @@ use crate::error::ChromRenderError;
 
 type RgbColor = (f64, f64, f64);
 type OwnedPdfTrace<'a> = (&'a [f64], Vec<f64>, RgbColor);
-type PdfTraceRef<'a> = (&'a [f64], &'a [f64], RgbColor);
+type PdfTraceRef<'a> = (&'a [f64], &'a [f64], RgbColor, bool);
 
 /// Render a deterministic clean-room Vector PDF 1.4 for a protein purification chromatogram.
 pub fn render_purification_pdf(
@@ -37,13 +37,15 @@ pub fn render_purification_pdf(
     Ok(build_vector_pdf_14(
         &format!("{} - Purification Figure 1A", run.title),
         &subtitle,
-        &[(&x, &y, (0.12, 0.31, 0.47))],
+        &[(&x, &y, (0.12, 0.31, 0.47), false)],
         "Elution Volume (mL)",
         "UV 280 Absorbance (AU)",
+        false,
     ))
 }
 
-/// Render a deterministic Vector PDF 1.4 for a Chiral Butterfly comparison.
+/// Render a deterministic Vector PDF 1.4 for a Chiral Butterfly mirror plot:
+/// racemate reference pointing UP above centerline, enantioenriched sample mirrored DOWN below.
 pub fn render_chiral_butterfly_pdf(
     racemate: Option<&ChromRun>,
     sample: &ChromRun,
@@ -53,16 +55,17 @@ pub fn render_chiral_butterfly_pdf(
         .primary_signal_channel()
         .ok_or_else(|| ChromRenderError::MissingData("missing chiral sample channel".into()))?;
     let sy = sch.y_in_au();
-    let mut series: Vec<OwnedPdfTrace<'_>> = Vec::new();
-    series.push((&sch.x, sy, (0.12, 0.31, 0.47)));
+    let mut series: Vec<(OwnedPdfTrace<'_>, bool)> = Vec::new();
     if let Some(rac) = racemate
         && let Some(rch) = rac.primary_signal_channel()
     {
-        series.push((&rch.x, rch.y_in_au(), (0.40, 0.45, 0.55)));
+        series.push(((&rch.x, rch.y_in_au(), (0.40, 0.45, 0.55)), false));
     }
+    // Mirror enantioenriched sample downward in butterfly mode
+    series.push(((&sch.x, sy, (0.12, 0.31, 0.47)), true));
     let refs: Vec<PdfTraceRef<'_>> = series
         .iter()
-        .map(|(x, y, c)| (*x, y.as_slice(), *c))
+        .map(|((x, y, c), inv)| (*x, y.as_slice(), *c, *inv))
         .collect();
     let subtitle = format!(
         "ee = {:.2}% | er = {:.1}:{:.1} | Rs = {:.2} | {} | Certified: {}",
@@ -74,11 +77,12 @@ pub fn render_chiral_butterfly_pdf(
         chiral.certified
     );
     Ok(build_vector_pdf_14(
-        &format!("{} - Chiral HPLC Analysis", sample.title),
+        &format!("{} - Chiral HPLC Butterfly Mirror Plot", sample.title),
         &subtitle,
         &refs,
         "Retention Time (min)",
-        "UV Absorbance (AU)",
+        "Normalized UV Absorbance (AU)",
+        true,
     ))
 }
 
@@ -104,7 +108,7 @@ pub fn render_sec_overlay_pdf(
     }
     let refs: Vec<PdfTraceRef<'_>> = owned
         .iter()
-        .map(|(x, y, c)| (*x, y.as_slice(), *c))
+        .map(|(x, y, c)| (*x, y.as_slice(), *c, false))
         .collect();
     let min_rec = overlay
         .runs
@@ -123,21 +127,67 @@ pub fn render_sec_overlay_pdf(
         &refs,
         "Retention Time (min)",
         "UV 280 Absorbance (AU)",
+        false,
     ))
 }
 
-/// Pure-Rust minimal Vector PDF 1.4 generator with exact xref table and vector paths.
+/// Min-max bucket decimation returning ordered `(x, y)` indices preserving every narrow peak.
+fn decimate_min_max_indices(y: &[f64], max_pts: usize) -> Vec<usize> {
+    let n = y.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let cap = max_pts.max(4);
+    if n <= cap {
+        return (0..n).collect();
+    }
+    let buckets = (cap / 2).max(2);
+    let mut idxs = Vec::with_capacity(cap + 2);
+    idxs.push(0);
+    for b in 0..buckets {
+        let start = 1 + (b * (n - 2)) / buckets;
+        let end = 1 + ((b + 1) * (n - 2)) / buckets;
+        if start >= end {
+            continue;
+        }
+        let mut min_i = start;
+        let mut max_i = start;
+        for i in (start + 1)..end {
+            if y[i] < y[min_i] {
+                min_i = i;
+            }
+            if y[i] > y[max_i] {
+                max_i = i;
+            }
+        }
+        if min_i == max_i {
+            idxs.push(min_i);
+        } else if min_i < max_i {
+            idxs.push(min_i);
+            idxs.push(max_i);
+        } else {
+            idxs.push(max_i);
+            idxs.push(min_i);
+        }
+    }
+    idxs.push(n - 1);
+    idxs
+}
+
+/// Pure-Rust minimal Vector PDF 1.4 generator with exact xref table, numeric X/Y ticks,
+/// rotated Y-axis label, min-max peak-preserving decimation, and vector paths.
 fn build_vector_pdf_14(
     title: &str,
     subtitle: &str,
     traces: &[PdfTraceRef<'_>],
     x_label: &str,
     y_label: &str,
+    butterfly_mirror: bool,
 ) -> Vec<u8> {
     // Landscape US Letter-ish vector canvas: 792 x 504 pt
     let w = 792.0_f64;
     let h = 504.0_f64;
-    let ml = 68.0_f64;
+    let ml = 76.0_f64;
     let mr = 36.0_f64;
     let mb = 64.0_f64;
     let mt = 76.0_f64;
@@ -146,14 +196,19 @@ fn build_vector_pdf_14(
 
     let mut x_min = f64::INFINITY;
     let mut x_max = f64::NEG_INFINITY;
-    let mut y_max = 0.01_f64;
-    for &(tx, ty, _) in traces {
+    let mut y_max_up = 0.01_f64;
+    let mut y_max_down = 0.01_f64;
+    for &(tx, ty, _, inverted) in traces {
         for &xv in tx {
             x_min = x_min.min(xv);
             x_max = x_max.max(xv);
         }
         for &yv in ty {
-            y_max = y_max.max(yv);
+            if inverted {
+                y_max_down = y_max_down.max(yv);
+            } else {
+                y_max_up = y_max_up.max(yv);
+            }
         }
     }
     if !x_min.is_finite() || !x_max.is_finite() {
@@ -161,9 +216,11 @@ fn build_vector_pdf_14(
         x_max = 1.0;
     }
     let x_span = (x_max - x_min).max(1e-6);
-    let y_top = y_max * 1.12;
+    let y_top = y_max_up * 1.12;
+    let mid_y = mb + ph * 0.5;
+    let half_h = ph * 0.45;
 
-    let mut content = String::with_capacity(4096);
+    let mut content = String::with_capacity(6144);
     // White page background
     let _ = writeln!(&mut content, "1 1 1 rg 0 0 {w:.1} {h:.1} re f");
     // Plot frame
@@ -172,27 +229,103 @@ fn build_vector_pdf_14(
         "0.12 0.16 0.23 RG 1.0 w {ml:.2} {mb:.2} {pw:.2} {ph:.2} re S"
     );
 
-    // Draw vector polyline traces
-    for &(tx, ty, (r, g, b)) in traces {
+    // X-axis numeric ticks & labels
+    let _ = writeln!(&mut content, "0.12 0.16 0.23 RG 0.8 w");
+    for i in 0..=6 {
+        let frac = i as f64 / 6.0;
+        let xv = x_min + frac * x_span;
+        let px = ml + frac * pw;
+        let _ = writeln!(
+            &mut content,
+            "{px:.2} {mb:.2} m {px:.2} {:.2} l S",
+            mb - 4.5
+        );
+        let _ = writeln!(
+            &mut content,
+            "0.12 0.16 0.23 rg BT /F1 8.5 Tf {:.2} {:.2} Td ({:.1}) Tj ET",
+            px - 10.0,
+            mb - 15.0,
+            xv
+        );
+    }
+
+    // Y-axis numeric ticks & labels (and butterfly mirror centerline if active)
+    if butterfly_mirror {
+        let _ = writeln!(
+            &mut content,
+            "0.25 0.30 0.38 RG 0.9 w {ml:.2} {mid_y:.2} m {:.2} {mid_y:.2} l S",
+            ml + pw
+        );
+        for &(label, py) in &[
+            ("+1.0", mid_y + half_h),
+            ("0.0", mid_y),
+            ("-1.0", mid_y - half_h),
+        ] {
+            let _ = writeln!(
+                &mut content,
+                "0.12 0.16 0.23 RG 0.8 w {:.2} {py:.2} m {ml:.2} {py:.2} l S",
+                ml - 4.5
+            );
+            let _ = writeln!(
+                &mut content,
+                "0.12 0.16 0.23 rg BT /F1 8.5 Tf {:.2} {:.2} Td ({label}) Tj ET",
+                ml - 32.0,
+                py - 3.0
+            );
+        }
+    } else {
+        for i in 0..=5 {
+            let frac = i as f64 / 5.0;
+            let yv = frac * y_top;
+            let py = mb + frac * ph;
+            let _ = writeln!(
+                &mut content,
+                "0.86 0.89 0.93 RG 0.5 w {ml:.2} {py:.2} m {:.2} {py:.2} l S",
+                ml + pw
+            );
+            let _ = writeln!(
+                &mut content,
+                "0.12 0.16 0.23 RG 0.8 w {:.2} {py:.2} m {ml:.2} {py:.2} l S",
+                ml - 4.5
+            );
+            let _ = writeln!(
+                &mut content,
+                "0.12 0.16 0.23 rg BT /F1 8.5 Tf {:.2} {:.2} Td ({yv:.2}) Tj ET",
+                ml - 36.0,
+                py - 3.0
+            );
+        }
+    }
+
+    // Draw vector polyline traces using min-max peak-preserving decimation
+    for &(tx, ty, (r, g, b), inverted) in traces {
         let n = tx.len().min(ty.len());
         if n < 2 {
             continue;
         }
-        let stride = (n / 600).max(1);
+        let idxs = decimate_min_max_indices(&ty[..n], 800);
+        let map_y = |yv: f64| -> f64 {
+            if butterfly_mirror {
+                if inverted {
+                    mid_y - (yv.max(0.0) / y_max_down) * half_h
+                } else {
+                    mid_y + (yv.max(0.0) / y_max_up) * half_h
+                }
+            } else {
+                mb + (yv.max(0.0) / y_top) * ph
+            }
+        };
         let _ = writeln!(&mut content, "{r:.3} {g:.3} {b:.3} RG 1.4 w");
-        let px0 = ml + ((tx[0] - x_min) / x_span) * pw;
-        let py0 = mb + (ty[0].max(0.0) / y_top) * ph;
-        let _ = writeln!(&mut content, "{px0:.2} {py0:.2} m");
-        let mut i = stride;
-        while i < n {
+        for (pos, &i) in idxs.iter().enumerate() {
             let px = ml + ((tx[i] - x_min) / x_span) * pw;
-            let py = mb + (ty[i].max(0.0) / y_top) * ph;
-            let _ = writeln!(&mut content, "{px:.2} {py:.2} l");
-            i += stride;
+            let py = map_y(ty[i]);
+            if pos == 0 {
+                let _ = writeln!(&mut content, "{px:.2} {py:.2} m");
+            } else {
+                let _ = writeln!(&mut content, "{px:.2} {py:.2} l");
+            }
         }
-        let px_last = ml + ((tx[n - 1] - x_min) / x_span) * pw;
-        let py_last = mb + (ty[n - 1].max(0.0) / y_top) * ph;
-        let _ = writeln!(&mut content, "{px_last:.2} {py_last:.2} l S");
+        let _ = writeln!(&mut content, "S");
     }
 
     // Text annotations
@@ -217,14 +350,15 @@ fn build_vector_pdf_14(
     );
     let _ = writeln!(
         &mut content,
-        "BT /F1 10 Tf {:.2} 28.00 Td ({}) Tj ET",
+        "BT /F1 10 Tf {:.2} 22.00 Td ({}) Tj ET",
         ml + pw * 0.42,
         pdf_escape(x_label)
     );
+    // Rotated 90-deg counter-clockwise Y-axis label using PDF text matrix (0 1 -1 0 x y Tm)
     let _ = writeln!(
         &mut content,
-        "BT /F1 9 Tf 16.00 {:.2} Td ({}) Tj ET",
-        mb + ph * 0.5,
+        "BT /F1 10 Tf 0 1 -1 0 22.00 {:.2} Tm ({}) Tj ET",
+        mb + ph * 0.32,
         pdf_escape(y_label)
     );
 
@@ -285,6 +419,8 @@ fn build_vector_pdf_14(
     pdf
 }
 
+/// Escape PDF literal string bytes and ASCII-transliterate common scientific Unicode glyphs
+/// so Type1 Helvetica renders cleanly without blank spaces or broken encoding.
 fn pdf_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -292,6 +428,18 @@ fn pdf_escape(s: &str) -> String {
             '\\' => out.push_str("\\\\"),
             '(' => out.push_str("\\("),
             ')' => out.push_str("\\)"),
+            'µ' | 'μ' => out.push('u'),
+            'ε' | 'ϵ' => out.push_str("eps"),
+            '±' => out.push_str("+/-"),
+            '—' | '–' | '−' => out.push('-'),
+            '°' => out.push_str(" deg"),
+            '≤' => out.push_str("<="),
+            '≥' => out.push_str(">="),
+            '×' => out.push('x'),
+            'α' => out.push_str("alpha"),
+            'β' => out.push_str("beta"),
+            'σ' => out.push_str("sigma"),
+            'τ' => out.push_str("tau"),
             c if c.is_ascii() && !c.is_ascii_control() => out.push(c),
             _ => out.push(' '),
         }

@@ -17,6 +17,15 @@ pub enum AiProviderKind {
     Ollama,
 }
 
+/// Maximum allowed HTTP chunked-transfer chunk size (16 MiB) to prevent OOM DoS.
+const MAX_HTTP_CHUNK_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum stderr bytes drained concurrently from Claude CLI subprocess.
+const MAX_STDERR_CAPTURE_BYTES: usize = 64 * 1024;
+
+fn default_strict_offline() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiChatStreamRequest {
@@ -29,7 +38,8 @@ pub struct AiChatStreamRequest {
     pub model: Option<String>,
     #[serde(default)]
     pub ollama_port: Option<u16>,
-    #[serde(default)]
+    /// Fail-closed default: `true` unless the caller explicitly disables StrictOffline.
+    #[serde(default = "default_strict_offline")]
     pub strict_offline: bool,
 }
 
@@ -165,6 +175,8 @@ fn run_claude_cli_stream(
 
     let mut args = vec![
         "-p".to_string(),
+        "--tools".to_string(),
+        String::new(),
         "--output-format".to_string(),
         "stream-json".to_string(),
         "--verbose".to_string(),
@@ -184,6 +196,26 @@ fn run_claude_cli_stream(
         .map_err(|e| {
             format!("Unable to launch `claude` CLI ({e}). Ensure Claude Code CLI is installed or switch to local Ollama.")
         })?;
+
+    // Drain stderr concurrently on a bounded background thread to prevent 64 KiB pipe deadlocks
+    let stderr_handle = child.stderr.take().map(|mut se| {
+        std::thread::spawn(move || {
+            let mut captured = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                match se.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let rem = MAX_STDERR_CAPTURE_BYTES.saturating_sub(captured.len());
+                        if rem > 0 {
+                            captured.extend_from_slice(&buf[..n.min(rem)]);
+                        }
+                    }
+                }
+            }
+            String::from_utf8_lossy(&captured).to_string()
+        })
+    });
 
     let composed_prompt = match system_context {
         Some(ctx) if !ctx.trim().is_empty() => format!(
@@ -334,11 +366,10 @@ fn run_claude_cli_stream(
     let status = child
         .wait()
         .map_err(|e| format!("failed waiting on claude CLI: {e}"))?;
+    let stderr_str = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
     if !status.success() && accumulated.is_empty() {
-        let mut stderr_str = String::new();
-        if let Some(mut se) = child.stderr.take() {
-            let _ = se.read_to_string(&mut stderr_str);
-        }
         return Err(format!(
             "claude CLI exited with status {status}: {}",
             stderr_str.trim()
@@ -468,10 +499,17 @@ fn run_ollama_loopback_stream(
             if n == 0 {
                 break;
             }
-            let size_hex = size_line.trim().split(';').next().unwrap_or("0");
-            let chunk_len = usize::from_str_radix(size_hex, 16).unwrap_or(0);
+            let size_hex = size_line.trim().split(';').next().unwrap_or("");
+            let chunk_len = usize::from_str_radix(size_hex, 16).map_err(|_| {
+                format!("Ollama returned malformed HTTP chunk size header: {size_hex:?}")
+            })?;
             if chunk_len == 0 {
                 break;
+            }
+            if chunk_len > MAX_HTTP_CHUNK_BYTES {
+                return Err(format!(
+                    "Ollama HTTP chunk size {chunk_len} bytes exceeds safety cap {MAX_HTTP_CHUNK_BYTES}"
+                ));
             }
             let mut chunk = vec![0u8; chunk_len];
             reader

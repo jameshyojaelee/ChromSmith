@@ -1,14 +1,16 @@
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use chrom_model::{
     AxisUnit, ChannelKind, ChromChannel, ChromModelError, ChromRun, ColumnMetadata,
     DelayVolumeConfig, FractionMark, Modality, POSTURE_NOTICE, RunEvent, RunEventKind,
-    SampleMetadata, TimeVolumeMap, ZipEntryInput, read_zip_guarded, sha256_hex, write_zip_entries,
+    SampleMetadata, TimeVolumeMap, ZipEntryInput, ZipGuardLimits, read_zip_guarded, sha256_hex,
+    write_zip_entries,
 };
 
 use crate::error::ChromIoError;
 use crate::limits::IoLimits;
-use crate::xml_guard::parse_xml_guarded;
+use crate::xml_guard::{XmlNode, parse_xml_guarded};
 
 /// Binary float encoding used inside a purification ZIP archive curve stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,7 +46,8 @@ pub struct SyntheticZipPurificationSpec {
 }
 
 /// Clean-room parser for modern ZIP-bundled liquid purification run archives
-/// containing an XML curve manifest (`Chrom.1.Xml`) and binary `f32`/`f64` XY arrays.
+/// containing an XML curve manifest (`Chrom.1.Xml`) and binary `f32`/`f64` or
+/// nested-ZIP `.NET` NRBF / raw-float curve arrays.
 #[derive(Debug, Default)]
 pub struct PurificationZipArchive;
 
@@ -52,235 +55,888 @@ impl PurificationZipArchive {
     /// Parse a purification ZIP archive from bytes under strict `IoLimits`.
     pub fn parse_bytes(bytes: &[u8], limits: &IoLimits) -> Result<ChromRun, ChromIoError> {
         let raw_sha256 = sha256_hex(bytes);
-        let entries = read_zip_guarded(bytes, &limits.as_zip_limits()).map_err(|e| match e {
-            ChromModelError::ZipSafetyLimit(msg) => ChromIoError::DecompressionBomb(msg),
-            ChromModelError::ZipPathTraversal(p) => ChromIoError::ZipPathTraversal(p),
-            other => ChromIoError::InvalidArchive(other.to_string()),
+        let entries = read_zip_guarded(bytes, &limits.as_zip_limits()).map_err(map_zip_err)?;
+
+        // Prioritize exact `chrom.1.xml` / `*chrom.*.xml` match BEFORE generic `.xml` fallback.
+        let (manifest_name, manifest_bytes) = select_manifest_entry(&entries).ok_or_else(|| {
+            ChromIoError::InvalidArchive("purification ZIP missing Chrom.1.Xml manifest".into())
         })?;
 
-        let (_, manifest_bytes) = entries
-            .iter()
-            .find(|(k, _)| {
-                let lower = k.to_ascii_lowercase();
-                lower == "chrom.1.xml" || lower.ends_with("/chrom.1.xml") || lower.ends_with(".xml")
-            })
-            .ok_or_else(|| {
-                ChromIoError::InvalidArchive("purification ZIP missing Chrom.1.Xml manifest".into())
-            })?;
+        let xml_str = decode_xml_text(manifest_bytes)?;
+        let root = parse_xml_guarded(&xml_str, limits.max_xml_depth)?;
 
-        let xml_str = std::str::from_utf8(manifest_bytes).map_err(|_| {
-            ChromIoError::InvalidXml("Chrom.1.Xml manifest is not valid UTF-8".into())
-        })?;
-        let root = parse_xml_guarded(xml_str, limits.max_xml_depth)?;
-
-        let run_id = root
-            .attr("id")
-            .unwrap_or("purification-zip-run")
-            .to_string();
-        let title = root
-            .attr("title")
-            .unwrap_or("Purification Run")
-            .to_string();
-
-        // Parse ColumnMetadata (NEVER silently defaulting CV or flow-cell pathlength!)
-        let mut column = ColumnMetadata::default();
-        if let Some(col_node) = root.first_child("Column") {
-            column.name = col_node.attr("name").map(ToString::to_string);
-            column.chemistry = col_node.attr("chemistry").map(ToString::to_string);
-            column.column_volume_ml = parse_opt_f64(col_node.attr("column_volume_ml"))?;
-            column.void_volume_ml = parse_opt_f64(col_node.attr("void_volume_ml"))?;
-            column.total_included_volume_ml =
-                parse_opt_f64(col_node.attr("total_included_volume_ml"))?;
-            column.flow_cell_pathlength_mm =
-                parse_opt_f64(col_node.attr("flow_cell_pathlength_mm"))?;
-            column.extinction_coeff_m_inv_cm_inv =
-                parse_opt_f64(col_node.attr("extinction_coeff"))?;
-            column.molecular_weight_da = parse_opt_f64(col_node.attr("molecular_weight_da"))?;
+        if root.tag == "Chromatogram" {
+            return parse_fplc_chromatogram_xml(
+                &root,
+                manifest_name,
+                &entries,
+                raw_sha256,
+                limits,
+            );
         }
 
-        let mut delay_config = DelayVolumeConfig::default();
-        if let Some(d_node) = root.first_child("Delay") {
-            if let Some(v) = parse_opt_f64(d_node.attr("uv_to_fraction_ml"))? {
-                delay_config.uv_to_fraction_ml = v;
-            }
-            if let Some(v) = parse_opt_f64(d_node.attr("uv_to_conductivity_ml"))? {
-                delay_config.uv_to_conductivity_ml = v;
-            }
+        parse_synthetic_purification_xml(&root, &entries, raw_sha256, limits)
+    }
+}
+
+fn map_zip_err(e: ChromModelError) -> ChromIoError {
+    match e {
+        ChromModelError::ZipSafetyLimit(msg) => ChromIoError::DecompressionBomb(msg),
+        ChromModelError::ZipPathTraversal(p) => ChromIoError::ZipPathTraversal(p),
+        other => ChromIoError::InvalidArchive(other.to_string()),
+    }
+}
+
+fn select_manifest_entry(entries: &BTreeMap<String, Vec<u8>>) -> Option<(&str, &[u8])> {
+    let base_lower = |k: &str| -> String {
+        k.replace('\\', "/")
+            .rsplit('/')
+            .next()
+            .unwrap_or(k)
+            .to_ascii_lowercase()
+    };
+
+    // Priority 1: exact basename `chrom.1.xml`
+    if let Some((k, v)) = entries.iter().find(|(k, _)| base_lower(k) == "chrom.1.xml") {
+        return Some((k.as_str(), v.as_slice()));
+    }
+    // Priority 2: basename ending with `chrom.1.xml` (e.g., `Copy of Chrom.1.Xml`)
+    if let Some((k, v)) = entries
+        .iter()
+        .find(|(k, _)| base_lower(k).ends_with("chrom.1.xml"))
+    {
+        return Some((k.as_str(), v.as_slice()));
+    }
+    // Priority 3: any `*chrom.*.xml`
+    if let Some((k, v)) = entries.iter().find(|(k, _)| {
+        let b = base_lower(k);
+        b.contains("chrom.") && b.ends_with(".xml")
+    }) {
+        return Some((k.as_str(), v.as_slice()));
+    }
+    // Priority 4: generic `.xml` fallback (skipping `manifest.xml`/`result.xml`/`evaluationlog.xml`)
+    if let Some((k, v)) = entries.iter().find(|(k, _)| {
+        let b = base_lower(k);
+        b.ends_with(".xml")
+            && !b.ends_with("manifest.xml")
+            && !b.ends_with("result.xml")
+            && !b.ends_with("evaluationlog.xml")
+    }) {
+        return Some((k.as_str(), v.as_slice()));
+    }
+    entries
+        .iter()
+        .find(|(k, _)| k.to_ascii_lowercase().ends_with(".xml"))
+        .map(|(k, v)| (k.as_str(), v.as_slice()))
+}
+
+fn decode_xml_text(bytes: &[u8]) -> Result<String, ChromIoError> {
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        let payload = &bytes[2..];
+        let mut u16s = Vec::with_capacity(payload.len() / 2);
+        for chunk in payload.as_chunks::<2>().0 {
+            u16s.push(u16::from_le_bytes(*chunk));
         }
-
-        let mut sample = SampleMetadata {
-            sample_id: run_id.clone(),
-            name: title.clone(),
-            ..SampleMetadata::default()
-        };
-        if let Some(s_node) = root.first_child("Sample") {
-            if let Some(v) = s_node.attr("sample_id") {
-                sample.sample_id = v.to_string();
-            }
-            if let Some(v) = s_node.attr("name") {
-                sample.name = v.to_string();
-            }
-            sample.construct_id = s_node.attr("construct_id").map(ToString::to_string);
-            if let Some(buf) = s_node.attr("buffer_components") {
-                sample.buffer_components = buf
-                    .split(';')
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string)
-                    .collect();
-            }
+        return String::from_utf16(&u16s)
+            .map_err(|_| ChromIoError::InvalidXml("manifest is invalid UTF-16LE".into()));
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        let payload = &bytes[2..];
+        let mut u16s = Vec::with_capacity(payload.len() / 2);
+        for chunk in payload.as_chunks::<2>().0 {
+            u16s.push(u16::from_be_bytes(*chunk));
         }
+        return String::from_utf16(&u16s)
+            .map_err(|_| ChromIoError::InvalidXml("manifest is invalid UTF-16BE".into()));
+    }
+    let slice = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let s = std::str::from_utf8(slice).map_err(|_| {
+        ChromIoError::InvalidXml("Chrom.1.Xml manifest is not valid UTF-8".into())
+    })?;
+    Ok(s.to_string())
+}
 
-        // Parse curves
-        let mut channels = Vec::new();
-        let mut curve_nodes = Vec::new();
-        root.find_all("Curve", &mut curve_nodes);
-        for cnode in curve_nodes {
-            let id = cnode
-                .attr("id")
-                .ok_or_else(|| ChromIoError::InvalidXml("Curve missing 'id' attribute".into()))?
-                .to_string();
-            let name = cnode.attr("name").unwrap_or(&id).to_string();
-            let kind_str = cnode.attr("kind").unwrap_or("uv");
-            let wl = parse_opt_f64(cnode.attr("wavelength_nm"))?;
-            let kind = parse_channel_kind(kind_str, wl)?;
-            let x_unit = parse_axis_unit(cnode.attr("x_unit").unwrap_or("minutes"));
-            let y_unit = cnode.attr("y_unit").unwrap_or("AU").to_string();
-            let encoding = cnode.attr("encoding").unwrap_or("f64le");
-            let data_file = cnode.attr("file").ok_or_else(|| {
-                ChromIoError::InvalidXml(format!("Curve '{id}' missing 'file' attribute"))
-            })?;
+fn parse_synthetic_purification_xml(
+    root: &XmlNode,
+    entries: &BTreeMap<String, Vec<u8>>,
+    raw_sha256: String,
+    limits: &IoLimits,
+) -> Result<ChromRun, ChromIoError> {
+    let run_id = root
+        .attr("id")
+        .unwrap_or("purification-zip-run")
+        .to_string();
+    let title = root.attr("title").unwrap_or("Purification Run").to_string();
 
-            let bin = entries.get(data_file).ok_or_else(|| {
-                ChromIoError::InvalidArchive(format!(
-                    "Curve '{id}' references missing binary entry '{data_file}'"
-                ))
-            })?;
-            let (x, y) = decode_xy_binary(bin, encoding, &id, limits.max_points_per_channel)?;
-            channels.push(ChromChannel {
-                id,
-                name,
-                kind,
-                x_unit,
-                y_unit,
-                x,
-                y,
-                pda: None,
-            });
+    // Parse ColumnMetadata (NEVER silently defaulting CV or flow-cell pathlength!)
+    let mut column = ColumnMetadata::default();
+    if let Some(col_node) = root.first_child("Column") {
+        column.name = col_node.attr("name").map(ToString::to_string);
+        column.chemistry = col_node.attr("chemistry").map(ToString::to_string);
+        column.column_volume_ml = parse_opt_f64(col_node.attr("column_volume_ml"))?;
+        column.void_volume_ml = parse_opt_f64(col_node.attr("void_volume_ml"))?;
+        column.total_included_volume_ml =
+            parse_opt_f64(col_node.attr("total_included_volume_ml"))?;
+        column.flow_cell_pathlength_mm =
+            parse_opt_f64(col_node.attr("flow_cell_pathlength_mm"))?;
+        column.extinction_coeff_m_inv_cm_inv =
+            parse_opt_f64(col_node.attr("extinction_coeff"))?;
+        column.molecular_weight_da = parse_opt_f64(col_node.attr("molecular_weight_da"))?;
+    }
+
+    let mut delay_config = DelayVolumeConfig::default();
+    if let Some(d_node) = root.first_child("Delay") {
+        if let Some(v) = parse_opt_f64(d_node.attr("uv_to_fraction_ml"))? {
+            delay_config.uv_to_fraction_ml = v;
         }
-
-        if channels.is_empty() {
-            return Err(ChromIoError::MissingRequiredSeries(
-                "purification ZIP contained no valid curves".into(),
-            ));
+        if let Some(v) = parse_opt_f64(d_node.attr("uv_to_conductivity_ml"))? {
+            delay_config.uv_to_conductivity_ml = v;
         }
+    }
 
-        // Parse logbook events (including Injection marker)
-        let mut events = Vec::new();
-        let mut event_nodes = Vec::new();
-        root.find_all("Event", &mut event_nodes);
-        for enode in event_nodes {
-            let kind_str = enode.attr("kind").unwrap_or("custom");
-            let label = enode.attr("label").unwrap_or(kind_str).to_string();
-            let kind = match kind_str.to_ascii_lowercase().as_str() {
-                "injection" => RunEventKind::Injection,
-                "method_start" => RunEventKind::MethodStart,
-                "gradient_start" => RunEventKind::GradientStart,
-                "fraction_collection_start" => RunEventKind::FractionCollectionStart,
-                "fraction_collection_end" => RunEventKind::FractionCollectionEnd,
-                "pool_marker" => RunEventKind::PoolMarker,
-                "alarm" => RunEventKind::Alarm,
-                other => RunEventKind::Custom(other.to_string()),
-            };
-            let time_min = parse_opt_f64(enode.attr("time_min"))?;
-            let volume_ml = parse_opt_f64(enode.attr("volume_ml"))?;
-            events.push(RunEvent {
-                kind,
-                label,
-                time_min,
-                volume_ml,
-            });
+    let mut sample = SampleMetadata {
+        sample_id: run_id.clone(),
+        name: title.clone(),
+        ..SampleMetadata::default()
+    };
+    if let Some(s_node) = root.first_child("Sample") {
+        if let Some(v) = s_node.attr("sample_id") {
+            sample.sample_id = v.to_string();
         }
-
-        // Parse fractions
-        let mut fractions = Vec::new();
-        let mut frac_nodes = Vec::new();
-        root.find_all("Fraction", &mut frac_nodes);
-        for (idx, fnode) in frac_nodes.into_iter().enumerate() {
-            let id = fnode
-                .attr("id")
+        if let Some(v) = s_node.attr("name") {
+            sample.name = v.to_string();
+        }
+        sample.construct_id = s_node.attr("construct_id").map(ToString::to_string);
+        if let Some(buf) = s_node.attr("buffer_components") {
+            sample.buffer_components = buf
+                .split(';')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
                 .map(ToString::to_string)
-                .unwrap_or_else(|| format!("F{}", idx + 1));
-            let label = fnode.attr("label").unwrap_or(&id).to_string();
-            let start_volume_ml = parse_opt_f64(fnode.attr("start_volume_ml"))?.ok_or_else(|| {
-                ChromIoError::InvalidXml(format!("Fraction '{id}' missing start_volume_ml"))
-            })?;
-            let end_volume_ml = parse_opt_f64(fnode.attr("end_volume_ml"))?.ok_or_else(|| {
-                ChromIoError::InvalidXml(format!("Fraction '{id}' missing end_volume_ml"))
-            })?;
-            let start_time_min = parse_opt_f64(fnode.attr("start_time_min"))?;
-            let end_time_min = parse_opt_f64(fnode.attr("end_time_min"))?;
-            let tube_index = fnode
-                .attr("tube_index")
-                .and_then(|s| s.parse::<usize>().ok())
-                .unwrap_or(idx);
-            fractions.push(FractionMark {
-                id,
-                label,
-                start_volume_ml,
-                end_volume_ml,
-                start_time_min,
-                end_time_min,
-                tube_index,
-            });
+                .collect();
+        }
+    }
+
+    let mut channels = Vec::new();
+    let mut curve_nodes = Vec::new();
+    root.find_all("Curve", &mut curve_nodes);
+    for cnode in curve_nodes {
+        let id = cnode
+            .attr("id")
+            .ok_or_else(|| ChromIoError::InvalidXml("Curve missing 'id' attribute".into()))?
+            .to_string();
+        let name = cnode.attr("name").unwrap_or(&id).to_string();
+        let kind_str = cnode.attr("kind").unwrap_or("uv");
+        let wl = parse_opt_f64(cnode.attr("wavelength_nm"))?;
+        let kind = parse_channel_kind(kind_str, wl)?;
+        let x_unit = parse_axis_unit(cnode.attr("x_unit").unwrap_or("minutes"));
+        let y_unit = cnode.attr("y_unit").unwrap_or("AU").to_string();
+        let encoding = cnode.attr("encoding").unwrap_or("f64le");
+        let data_file = cnode.attr("file").ok_or_else(|| {
+            ChromIoError::InvalidXml(format!("Curve '{id}' missing 'file' attribute"))
+        })?;
+
+        let bin = entries.get(data_file).ok_or_else(|| {
+            ChromIoError::InvalidArchive(format!(
+                "Curve '{id}' references missing binary entry '{data_file}'"
+            ))
+        })?;
+        let (x, y) = decode_xy_binary(bin, encoding, &id, limits.max_points_per_channel)?;
+        channels.push(ChromChannel {
+            id,
+            name,
+            kind,
+            x_unit,
+            y_unit,
+            x,
+            y,
+            pda: None,
+        });
+    }
+
+    if channels.is_empty() {
+        return Err(ChromIoError::MissingRequiredSeries(
+            "purification ZIP contained no valid curves".into(),
+        ));
+    }
+
+    let mut events = Vec::new();
+    let mut event_nodes = Vec::new();
+    root.find_all("Event", &mut event_nodes);
+    for enode in event_nodes {
+        let kind_str = enode.attr("kind").unwrap_or("custom");
+        let label = enode.attr("label").unwrap_or(kind_str).to_string();
+        let kind = match kind_str.to_ascii_lowercase().as_str() {
+            "injection" => RunEventKind::Injection,
+            "method_start" => RunEventKind::MethodStart,
+            "gradient_start" => RunEventKind::GradientStart,
+            "fraction_collection_start" => RunEventKind::FractionCollectionStart,
+            "fraction_collection_end" => RunEventKind::FractionCollectionEnd,
+            "pool_marker" => RunEventKind::PoolMarker,
+            "alarm" => RunEventKind::Alarm,
+            other => RunEventKind::Custom(other.to_string()),
+        };
+        let time_min = parse_opt_f64(enode.attr("time_min"))?;
+        let volume_ml = parse_opt_f64(enode.attr("volume_ml"))?;
+        events.push(RunEvent {
+            kind,
+            label,
+            time_min,
+            volume_ml,
+        });
+    }
+
+    let mut fractions = Vec::new();
+    let mut frac_nodes = Vec::new();
+    root.find_all("Fraction", &mut frac_nodes);
+    for (idx, fnode) in frac_nodes.into_iter().enumerate() {
+        let id = fnode
+            .attr("id")
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("F{}", idx + 1));
+        let label = fnode.attr("label").unwrap_or(&id).to_string();
+        let start_volume_ml = parse_opt_f64(fnode.attr("start_volume_ml"))?.ok_or_else(|| {
+            ChromIoError::InvalidXml(format!("Fraction '{id}' missing start_volume_ml"))
+        })?;
+        let end_volume_ml = parse_opt_f64(fnode.attr("end_volume_ml"))?.ok_or_else(|| {
+            ChromIoError::InvalidXml(format!("Fraction '{id}' missing end_volume_ml"))
+        })?;
+        let start_time_min = parse_opt_f64(fnode.attr("start_time_min"))?;
+        let end_time_min = parse_opt_f64(fnode.attr("end_time_min"))?;
+        let tube_index = fnode
+            .attr("tube_index")
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(idx);
+        fractions.push(FractionMark {
+            id,
+            label,
+            start_volume_ml,
+            end_volume_ml,
+            start_time_min,
+            end_time_min,
+            tube_index,
+        });
+    }
+
+    let time_volume_map = build_time_volume_map(&channels, &events)?;
+
+    let run = ChromRun {
+        id: run_id,
+        title,
+        raw_sha256,
+        modality: Modality::Purification,
+        channels,
+        fractions,
+        events,
+        time_volume_map,
+        delay_config,
+        column,
+        sample,
+        posture_notice: POSTURE_NOTICE.to_string(),
+    };
+    run.validate_finite()?;
+    Ok(run)
+}
+
+/// Clean-room parser for real FPLC `<Chromatogram>` XML manifests with nested curve `.zip`
+/// entries storing `.NET` NRBF `ArraySinglePrimitive` or packed IEEE-754 float arrays.
+fn parse_fplc_chromatogram_xml(
+    root: &XmlNode,
+    manifest_name: &str,
+    entries: &BTreeMap<String, Vec<u8>>,
+    raw_sha256: String,
+    limits: &IoLimits,
+) -> Result<ChromRun, ChromIoError> {
+    let chrom_name = child_text(root, "ChromatogramName")
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Chrom.1");
+    let run_id = child_text(root, "ChromatogramID")
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| format!("fplc-{}", &raw_sha256[..8]));
+    let title = format!("FPLC Purification ({chrom_name})");
+
+    let global_vol_unit = child_text(root, "VolumeUnit").unwrap_or("ml");
+    let global_time_unit = child_text(root, "TimeUnit").unwrap_or("min");
+
+    let mut column = ColumnMetadata::default();
+    if let Some(cv_str) = child_text(root, "ColumnVolume")
+        && let Ok(cv) = cv_str.parse::<f64>()
+        && cv.is_finite()
+        && cv > 0.0
+    {
+        column.column_volume_ml = Some(cv);
+    }
+
+    // Track total bytes decompressed across outer + nested curve ZIPs (recursion depth <= 2)
+    let outer_total: usize = entries.values().map(Vec::len).sum();
+    let mut nested_bytes_used: usize = outer_total;
+
+    let mut channels = Vec::new();
+    let mut curve_nodes = Vec::new();
+    if let Some(curves_parent) = root.first_child("Curves") {
+        curves_parent.find_all("Curve", &mut curve_nodes);
+    } else {
+        root.find_all("Curve", &mut curve_nodes);
+    }
+
+    for (idx, cnode) in curve_nodes.into_iter().enumerate() {
+        let name = child_text(cnode, "Name")
+            .or_else(|| cnode.attr("Name"))
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Curve")
+            .to_string();
+        let data_type = cnode.attr("CurveDataType").unwrap_or("");
+        let vol_unit = child_text(cnode, "VolumeUnit").unwrap_or(global_vol_unit);
+        let time_unit = child_text(cnode, "TimeUnit").unwrap_or(global_time_unit);
+        let amp_unit = child_text(cnode, "AmplitudeUnit")
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| default_unit_for_fplc_curve(&name, data_type))
+            .to_string();
+
+        if column.column_volume_ml.is_none()
+            && let Some(cv_str) = child_text(cnode, "ColumnVolume")
+            && let Ok(cv) = cv_str.parse::<f64>()
+            && cv.is_finite()
+            && cv > 0.0
+        {
+            column.column_volume_ml = Some(cv);
         }
 
-        // Build TimeVolumeMap from dynamic Flow channel if present, zeroed at Injection event
-        let injection_time_min = events
-            .iter()
-            .find_map(|e| {
-                if e.kind == RunEventKind::Injection {
-                    e.time_min
-                } else {
-                    None
-                }
-            })
-            .unwrap_or(0.0);
+        // Locate <BinaryCurvePointsFileName> inside <CurvePoints><CurvePoint>
+        let mut bin_ref_nodes = Vec::new();
+        cnode.find_all("BinaryCurvePointsFileName", &mut bin_ref_nodes);
+        let Some(bin_ref) = bin_ref_nodes
+            .into_iter()
+            .map(|n| n.text.trim())
+            .find(|s| !s.is_empty())
+        else {
+            continue;
+        };
 
-        let time_volume_map = if let Some(flow_ch) = channels
+        let Some(nested_bytes) = find_nested_curve_entry(entries, bin_ref, manifest_name) else {
+            continue;
+        };
+        if nested_bytes.is_empty() {
+            continue;
+        }
+
+        // Remaining decompression budget across all nested curve ZIPs (depth = 2, no deeper)
+        let remaining_budget = limits
+            .max_uncompressed_bytes
+            .saturating_sub(nested_bytes_used);
+        if remaining_budget == 0 {
+            return Err(ChromIoError::DecompressionBomb(format!(
+                "nested curve ZIP budget exceeded max_uncompressed_bytes {}",
+                limits.max_uncompressed_bytes
+            )));
+        }
+        let nested_limits = ZipGuardLimits {
+            max_compressed_bytes: limits.max_file_bytes,
+            max_uncompressed_bytes: remaining_budget,
+            max_entries: limits.max_entries,
+            max_compression_ratio: limits.max_compression_ratio,
+        };
+
+        let nested_entries = match read_zip_guarded(nested_bytes, &nested_limits) {
+            Ok(m) => m,
+            Err(ChromModelError::ZipSafetyLimit(msg)) => {
+                return Err(ChromIoError::DecompressionBomb(msg));
+            }
+            Err(ChromModelError::ZipPathTraversal(p)) => {
+                return Err(ChromIoError::ZipPathTraversal(p));
+            }
+            Err(_) => continue,
+        };
+        let extracted_here: usize = nested_entries.values().map(Vec::len).sum();
+        nested_bytes_used = nested_bytes_used.saturating_add(extracted_here);
+
+        let vol_bytes = nested_entries
             .iter()
-            .find(|c| matches!(c.kind, ChannelKind::FlowRateMlMin))
-        {
-            let times_min: Vec<f64> = match flow_ch.x_unit {
-                AxisUnit::Seconds => flow_ch.x.iter().map(|&s| s / 60.0).collect(),
-                _ => flow_ch.x.clone(),
-            };
-            TimeVolumeMap::from_flow_profile(&times_min, &flow_ch.y, injection_time_min)?
+            .find(|(k, _)| k.eq_ignore_ascii_case("CoordinateData.Volumes"))
+            .map(|(_, v)| v.as_slice());
+        let amp_bytes = nested_entries
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("CoordinateData.Amplitudes"))
+            .map(|(_, v)| v.as_slice());
+        let vol_dtype = nested_entries
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("CoordinateData.VolumesDataType"))
+            .map(|(_, v)| String::from_utf8_lossy(v).to_string());
+        let amp_dtype = nested_entries
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("CoordinateData.AmplitudesDataType"))
+            .map(|(_, v)| String::from_utf8_lossy(v).to_string());
+
+        let (Some(vb), Some(ab)) = (vol_bytes, amp_bytes) else {
+            continue;
+        };
+        if vb.is_empty() || ab.is_empty() {
+            continue;
+        }
+
+        let x_raw = decode_nrbf_or_raw_floats(vb, vol_dtype.as_deref(), limits.max_points_per_channel)?;
+        let y_raw = decode_nrbf_or_raw_floats(ab, amp_dtype.as_deref(), limits.max_points_per_channel)?;
+        let n = x_raw.len().min(y_raw.len());
+        if n == 0 {
+            continue;
+        }
+        let mut x = Vec::with_capacity(n);
+        let mut y = Vec::with_capacity(n);
+        for (&xv, &yv) in x_raw[..n].iter().zip(y_raw[..n].iter()) {
+            if xv.is_finite() && yv.is_finite() {
+                x.push(xv);
+                y.push(yv);
+            }
+        }
+        if x.is_empty() {
+            continue;
+        }
+
+        let x_unit = if !vol_unit.is_empty() {
+            parse_axis_unit(vol_unit)
         } else {
-            // Fallback constant 1.0 mL/min map spanning primary channel x-range
-            let primary = &channels[0];
-            let t0 = *primary.x.first().unwrap_or(&0.0);
-            let t1 = *primary.x.last().unwrap_or(&1.0);
-            let end = if t1 > t0 { t1 } else { t0 + 1.0 };
-            TimeVolumeMap::from_constant_flow(t0, end, 1.0, injection_time_min)?
+            parse_axis_unit(time_unit)
         };
+        let kind = infer_fplc_curve_kind(&name, data_type);
+        let id = make_unique_id(&name, idx, &channels);
 
-        let run = ChromRun {
-            id: run_id,
-            title,
-            raw_sha256,
-            modality: Modality::Purification,
-            channels,
-            fractions,
-            events,
-            time_volume_map,
-            delay_config,
-            column,
-            sample,
-            posture_notice: POSTURE_NOTICE.to_string(),
+        channels.push(ChromChannel {
+            id,
+            name,
+            kind,
+            x_unit,
+            y_unit: amp_unit,
+            x,
+            y,
+            pda: None,
+        });
+    }
+
+    if channels.is_empty() {
+        return Err(ChromIoError::MissingRequiredSeries(
+            "FPLC purification ZIP contained no non-empty binary curves".into(),
+        ));
+    }
+
+    // Parse <EventCurves> (Fraction, Injection, Logbook/Method)
+    let mut events = Vec::new();
+    let mut frac_marks_raw: Vec<(Option<f64>, Option<f64>, String)> = Vec::new();
+    let mut ec_nodes = Vec::new();
+    root.find_all("EventCurve", &mut ec_nodes);
+    for ec in ec_nodes {
+        let ec_type = ec
+            .attr("EventCurveType")
+            .or_else(|| child_text(ec, "EventCurveType"))
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let mut ev_nodes = Vec::new();
+        ec.find_all("Event", &mut ev_nodes);
+        for ev in ev_nodes {
+            let ev_type = ev.attr("EventType").unwrap_or("").to_ascii_lowercase();
+            let ev_sub = ev.attr("EventSubType").unwrap_or("");
+            let time_min = child_text(ev, "EventTime")
+                .and_then(|s| s.parse::<f64>().ok())
+                .filter(|v| v.is_finite());
+            let volume_ml = child_text(ev, "EventVolume")
+                .and_then(|s| s.parse::<f64>().ok())
+                .filter(|v| v.is_finite());
+            let text = child_text(ev, "EventText").unwrap_or("").trim().to_string();
+
+            if ec_type == "fraction" || ev_type == "fraction" {
+                let lbl = if text.is_empty() {
+                    format!("F{}", frac_marks_raw.len() + 1)
+                } else {
+                    text
+                };
+                frac_marks_raw.push((volume_ml, time_min, lbl));
+            } else if ec_type == "injection" || ev_type == "injection" {
+                events.push(RunEvent {
+                    kind: RunEventKind::Injection,
+                    label: if text.is_empty() {
+                        "Injection".into()
+                    } else {
+                        text
+                    },
+                    time_min,
+                    volume_ml,
+                });
+            } else {
+                let label = if !text.is_empty() {
+                    text
+                } else if !ev_sub.is_empty() {
+                    ev_sub.to_string()
+                } else if !ev_type.is_empty() {
+                    ev_type.clone()
+                } else {
+                    "Method".into()
+                };
+                let lower_lbl = label.to_ascii_lowercase();
+                let kind = if lower_lbl.contains("injection") {
+                    RunEventKind::Injection
+                } else if lower_lbl.contains("gradient") {
+                    RunEventKind::GradientStart
+                } else if lower_lbl.contains("alarm") || lower_lbl.contains("error") {
+                    RunEventKind::Alarm
+                } else if lower_lbl.contains("method") || ev_sub.eq_ignore_ascii_case("BlockStart")
+                {
+                    RunEventKind::MethodStart
+                } else {
+                    RunEventKind::Custom(if ev_type.is_empty() {
+                        "logbook".into()
+                    } else {
+                        ev_type
+                    })
+                };
+                events.push(RunEvent {
+                    kind,
+                    label,
+                    time_min,
+                    volume_ml,
+                });
+            }
+        }
+    }
+
+    let max_vol = channels
+        .iter()
+        .filter_map(|c| c.x.last().copied())
+        .fold(0.0_f64, f64::max);
+    let mut fractions = Vec::new();
+    for (idx, (v_opt, t_opt, lbl)) in frac_marks_raw.iter().enumerate() {
+        let Some(start_v) = *v_opt else {
+            continue;
         };
-        run.validate_finite()?;
-        Ok(run)
+        let end_v = frac_marks_raw
+            .get(idx + 1)
+            .and_then(|(nv, _, _)| *nv)
+            .unwrap_or(max_vol.max(start_v));
+        let end_t = frac_marks_raw.get(idx + 1).and_then(|(_, nt, _)| *nt);
+        fractions.push(FractionMark {
+            id: format!("frac_{}", idx + 1),
+            label: lbl.clone(),
+            start_volume_ml: start_v,
+            end_volume_ml: end_v.max(start_v),
+            start_time_min: *t_opt,
+            end_time_min: end_t,
+            tube_index: idx,
+        });
+    }
+
+    let time_volume_map = build_time_volume_map(&channels, &events)?;
+
+    let run = ChromRun {
+        id: run_id.clone(),
+        title: title.clone(),
+        raw_sha256,
+        modality: Modality::Purification,
+        channels,
+        fractions,
+        events,
+        time_volume_map,
+        delay_config: DelayVolumeConfig::default(),
+        column,
+        sample: SampleMetadata {
+            sample_id: run_id,
+            name: title,
+            ..SampleMetadata::default()
+        },
+        posture_notice: POSTURE_NOTICE.to_string(),
+    };
+    run.validate_finite()?;
+    Ok(run)
+}
+
+fn find_nested_curve_entry<'a>(
+    entries: &'a BTreeMap<String, Vec<u8>>,
+    bin_ref: &str,
+    manifest_name: &str,
+) -> Option<&'a [u8]> {
+    let norm_ref = bin_ref.replace('\\', "/");
+    let ref_leaf = norm_ref
+        .rsplit('/')
+        .next()
+        .unwrap_or(&norm_ref)
+        .to_ascii_lowercase();
+    let ref_leaf_zip = if ref_leaf.ends_with(".zip") {
+        ref_leaf.clone()
+    } else {
+        format!("{ref_leaf}.zip")
+    };
+    let manifest_dir = manifest_name
+        .replace('\\', "/")
+        .rsplit_once('/')
+        .map(|(d, _)| d.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    // 1. Exact path match (case-insensitive)
+    if let Some((_, v)) = entries.iter().find(|(k, _)| {
+        let kl = k.replace('\\', "/").to_ascii_lowercase();
+        kl == norm_ref.to_ascii_lowercase() || kl == format!("{}.zip", norm_ref.to_ascii_lowercase())
+    }) {
+        return Some(v.as_slice());
+    }
+    // 2. Same directory exact basename or `Copy of <leaf>` match
+    if !manifest_dir.is_empty()
+        && let Some((_, v)) = entries.iter().find(|(k, _)| {
+            let kl = k.replace('\\', "/").to_ascii_lowercase();
+            let (dir, leaf) = kl.rsplit_once('/').unwrap_or(("", &kl));
+            dir == manifest_dir
+                && (leaf == ref_leaf
+                    || leaf == ref_leaf_zip
+                    || leaf.ends_with(&format!(" {ref_leaf}"))
+                    || leaf.ends_with(&format!(" {ref_leaf_zip}")))
+        })
+    {
+        return Some(v.as_slice());
+    }
+    // 3. Any-directory basename / `Copy of <leaf>` match
+    entries
+        .iter()
+        .find(|(k, _)| {
+            let kl = k.replace('\\', "/").to_ascii_lowercase();
+            let leaf = kl.rsplit('/').next().unwrap_or(&kl);
+            leaf == ref_leaf
+                || leaf == ref_leaf_zip
+                || leaf.ends_with(&format!(" {ref_leaf}"))
+                || leaf.ends_with(&format!(" {ref_leaf_zip}"))
+        })
+        .map(|(_, v)| v.as_slice())
+}
+
+/// Decode a `.NET` NRBF `ArraySinglePrimitive` (`0x0F`, `0x0B`=`f32le`, `0x06`=`f64le`)
+/// OR raw packed little-endian `f32`/`f64` array guided by `*DataType`.
+/// Handles truncated/trimmed test arrays gracefully without panicking.
+fn decode_nrbf_or_raw_floats(
+    bytes: &[u8],
+    dtype_hint: Option<&str>,
+    max_points: usize,
+) -> Result<Vec<f64>, ChromIoError> {
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Check for .NET BinaryFormatter (NRBF) SerializedStreamHeader:
+    // recordType=0x00, rootId=1i32, headerId=-1i32, majorVersion=1i32, minorVersion=0i32 (17 bytes)
+    const NRBF_HDR: [u8; 17] = [
+        0x00, 0x01, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00,
+    ];
+    if bytes.len() >= 27 && bytes[..17] == NRBF_HDR && bytes[17] == 0x0F {
+        // ArraySinglePrimitive: [17]=0x0F, [18..22]=objectId, [22..26]=length, [26]=primitiveType
+        let declared_len = u32::from_le_bytes([bytes[22], bytes[23], bytes[24], bytes[25]]) as usize;
+        let prim_type = bytes[26];
+        let payload = &bytes[27..];
+
+        // Strip optional trailing NRBF MessageEnd (0x0B) byte if present beyond exact count
+        match prim_type {
+            0x0B => {
+                // Single (f32le)
+                let avail = payload.len() / 4;
+                let n = declared_len.min(avail);
+                if n > max_points {
+                    return Err(ChromIoError::DecompressionBomb(format!(
+                        "NRBF f32 array length {n} exceeds max_points_per_channel {max_points}"
+                    )));
+                }
+                let mut out = Vec::with_capacity(n);
+                for chunk in payload[..n * 4].as_chunks::<4>().0 {
+                    out.push(f32::from_le_bytes(*chunk) as f64);
+                }
+                return Ok(out);
+            }
+            0x06 => {
+                // Double (f64le)
+                let avail = payload.len() / 8;
+                let n = declared_len.min(avail);
+                if n > max_points {
+                    return Err(ChromIoError::DecompressionBomb(format!(
+                        "NRBF f64 array length {n} exceeds max_points_per_channel {max_points}"
+                    )));
+                }
+                let mut out = Vec::with_capacity(n);
+                for chunk in payload[..n * 8].as_chunks::<8>().0 {
+                    out.push(f64::from_le_bytes(*chunk));
+                }
+                return Ok(out);
+            }
+            other => {
+                return Err(ChromIoError::InvalidArchive(format!(
+                    "unsupported NRBF primitive array type 0x{other:02x}"
+                )));
+            }
+        }
+    }
+
+    // Raw packed little-endian IEEE-754 floats (System.Single[] or System.Double[])
+    let is_f64 = dtype_hint
+        .map(|s| s.to_ascii_lowercase().contains("double"))
+        .unwrap_or(false);
+    if is_f64 {
+        let n = bytes.len() / 8;
+        if n > max_points {
+            return Err(ChromIoError::DecompressionBomb(format!(
+                "raw f64 curve length {n} exceeds max_points_per_channel {max_points}"
+            )));
+        }
+        let mut out = Vec::with_capacity(n);
+        for chunk in bytes[..n * 8].as_chunks::<8>().0 {
+            out.push(f64::from_le_bytes(*chunk));
+        }
+        Ok(out)
+    } else {
+        let n = bytes.len() / 4;
+        if n > max_points {
+            return Err(ChromIoError::DecompressionBomb(format!(
+                "raw f32 curve length {n} exceeds max_points_per_channel {max_points}"
+            )));
+        }
+        let mut out = Vec::with_capacity(n);
+        for chunk in bytes[..n * 4].as_chunks::<4>().0 {
+            out.push(f32::from_le_bytes(*chunk) as f64);
+        }
+        Ok(out)
+    }
+}
+
+fn build_time_volume_map(
+    channels: &[ChromChannel],
+    events: &[RunEvent],
+) -> Result<TimeVolumeMap, ChromIoError> {
+    let injection_time_min = events
+        .iter()
+        .find_map(|e| {
+            if e.kind == RunEventKind::Injection {
+                e.time_min
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0.0);
+
+    if let Some(flow_ch) = channels
+        .iter()
+        .find(|c| matches!(c.kind, ChannelKind::FlowRateMlMin))
+        && flow_ch.x.len() >= 2
+    {
+        let times_min: Vec<f64> = match flow_ch.x_unit {
+            AxisUnit::Seconds => flow_ch.x.iter().map(|&s| s / 60.0).collect(),
+            _ => flow_ch.x.clone(),
+        };
+        if let Ok(map) = TimeVolumeMap::from_flow_profile(&times_min, &flow_ch.y, injection_time_min)
+        {
+            return Ok(map);
+        }
+    }
+
+    // Fallback constant 1.0 mL/min map spanning primary channel x-range (converting Seconds -> Minutes)
+    let primary = &channels[0];
+    let to_min = |v: f64| match primary.x_unit {
+        AxisUnit::Seconds => v / 60.0,
+        AxisUnit::Minutes | AxisUnit::Milliliters | AxisUnit::ColumnVolumes => v,
+    };
+    let t0 = primary
+        .x
+        .first()
+        .copied()
+        .map(to_min)
+        .filter(|v| v.is_finite())
+        .unwrap_or(0.0);
+    let t1 = primary
+        .x
+        .last()
+        .copied()
+        .map(to_min)
+        .filter(|v| v.is_finite())
+        .unwrap_or(t0 + 1.0);
+    let end = if t1 > t0 { t1 } else { t0 + 1.0 };
+    Ok(TimeVolumeMap::from_constant_flow(
+        t0,
+        end,
+        1.0,
+        injection_time_min,
+    )?)
+}
+
+fn child_text<'a>(node: &'a XmlNode, tag: &str) -> Option<&'a str> {
+    node.first_child(tag).map(|c| c.text.trim())
+}
+
+fn infer_fplc_curve_kind(name: &str, data_type: &str) -> ChannelKind {
+    let ln = name.to_ascii_lowercase();
+    let lt = data_type.to_ascii_lowercase();
+    if lt == "uv" || ln.starts_with("uv") {
+        let wl = extract_wavelength_from_name(&ln).unwrap_or(280.0);
+        ChannelKind::UvAbsorbance { wavelength_nm: wl }
+    } else if lt == "conductivity" || ln.contains("cond") {
+        ChannelKind::ConductivityMsCm
+    } else if lt == "concentration" || ln.contains("conc b") || ln.contains("%b") {
+        ChannelKind::PercentBufferB
+    } else if lt == "pressure" || ln.contains("press") {
+        ChannelKind::PressureMpa
+    } else if lt == "flow" || ln.contains("flow") {
+        ChannelKind::FlowRateMlMin
+    } else if lt == "ph" || ln == "ph" || ln.starts_with("ph ") {
+        ChannelKind::Ph
+    } else {
+        ChannelKind::Other {
+            label: name.to_string(),
+        }
+    }
+}
+
+fn extract_wavelength_from_name(lower: &str) -> Option<f64> {
+    // e.g. "uv 1_280", "uv 2_260", "uv 214", "uv254"
+    for token in lower.split(|c: char| !c.is_ascii_digit()) {
+        if token.len() == 3
+            && let Ok(v) = token.parse::<f64>()
+            && (190.0..=900.0).contains(&v)
+        {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn default_unit_for_fplc_curve(name: &str, data_type: &str) -> &'static str {
+    let ln = name.to_ascii_lowercase();
+    let lt = data_type.to_ascii_lowercase();
+    if lt == "uv" || ln.starts_with("uv") {
+        "mAU"
+    } else if lt == "conductivity" || ln.contains("cond") {
+        "mS/cm"
+    } else if lt == "concentration" || ln.contains("conc") {
+        "%"
+    } else if lt == "pressure" || ln.contains("press") {
+        "MPa"
+    } else if lt == "flow" || ln.contains("flow") {
+        "mL/min"
+    } else if lt == "ph" || ln == "ph" {
+        "pH"
+    } else {
+        "AU"
+    }
+}
+
+fn make_unique_id(name: &str, idx: usize, existing: &[ChromChannel]) -> String {
+    let mut base = String::with_capacity(name.len());
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() {
+            base.push(c.to_ascii_lowercase());
+        } else if !base.ends_with('_') {
+            base.push('_');
+        }
+    }
+    let clean = base.trim_matches('_');
+    let candidate = if clean.is_empty() {
+        format!("curve_{idx}")
+    } else {
+        clean.to_string()
+    };
+    if existing.iter().any(|c| c.id == candidate) {
+        format!("{candidate}_{idx}")
+    } else {
+        candidate
     }
 }
 
@@ -353,7 +1009,7 @@ pub fn build_synthetic_purification_zip(
             SyntheticZipEncoding::F32Le => "f32le",
             SyntheticZipEncoding::F64Le => "f64le",
         };
-        let (kind_str, wl_attr) = match curve.kind {
+        let (kind_str, wl_attr) = match &curve.kind {
             ChannelKind::UvAbsorbance { wavelength_nm } => {
                 ("uv", format!(r#" wavelength_nm="{wavelength_nm}""#))
             }
@@ -365,7 +1021,9 @@ pub fn build_synthetic_purification_zip(
             ChannelKind::Tic => ("tic", String::new()),
             ChannelKind::Bpc => ("bpc", String::new()),
             ChannelKind::Eic { .. } => ("eic", String::new()),
+            ChannelKind::Srm { .. } => ("srm", String::new()),
             ChannelKind::PdaMatrix => ("pda", String::new()),
+            ChannelKind::Other { .. } => ("other", String::new()),
         };
         let x_unit_str = match curve.x_unit {
             AxisUnit::Minutes => "minutes",
@@ -562,6 +1220,9 @@ fn parse_channel_kind(kind: &str, wl: Option<f64>) -> Result<ChannelKind, ChromI
         "ph" => Ok(ChannelKind::Ph),
         "tic" => Ok(ChannelKind::Tic),
         "bpc" => Ok(ChannelKind::Bpc),
+        "other" => Ok(ChannelKind::Other {
+            label: "other".into(),
+        }),
         other => Err(ChromIoError::InvalidXml(format!(
             "unrecognized curve kind '{other}'"
         ))),
@@ -569,7 +1230,7 @@ fn parse_channel_kind(kind: &str, wl: Option<f64>) -> Result<ChannelKind, ChromI
 }
 
 fn parse_axis_unit(s: &str) -> AxisUnit {
-    match s.to_ascii_lowercase().as_str() {
+    match s.trim().to_ascii_lowercase().as_str() {
         "seconds" | "s" | "sec" => AxisUnit::Seconds,
         "milliliters" | "ml" => AxisUnit::Milliliters,
         "column_volumes" | "cv" => AxisUnit::ColumnVolumes,

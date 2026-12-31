@@ -219,8 +219,16 @@ impl TimeVolumeMap {
         }
 
         // Solve 0.5 * slope * dt^2 + f0 * dt - dv = 0 with dt in [0, dt_total]
+        // using the cancellation-free Citardauq form: dt = 2 * dv / (f0 + sqrt(f0^2 + 2 * slope * dv))
         let disc = (f0 * f0 + 2.0 * slope * dv).max(0.0);
-        let dt = (-f0 + disc.sqrt()) / slope;
+        let denom = f0 + disc.sqrt();
+        let dt = if denom > 1e-15 {
+            (2.0 * dv) / denom
+        } else if slope > 0.0 {
+            (2.0 * dv / slope).max(0.0).sqrt()
+        } else {
+            0.0
+        };
         Ok(t0 + dt.clamp(0.0, dt_total))
     }
 

@@ -1,6 +1,6 @@
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::{Cursor, Read, Seek};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use base64::Engine as _;
@@ -10,6 +10,7 @@ use chrom_model::{
     POSTURE_NOTICE, PdaMatrixData, SampleMetadata, TimeVolumeMap, sha256_hex,
 };
 use flate2::Compression;
+use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 use osi_ms_core::{ChromatogramKind, ChromatogramTrace, IndexedMzmlReader, MsCoreError};
 use sha2::{Digest, Sha256};
@@ -25,8 +26,8 @@ pub trait MzmlAdapter {
 /// Streaming `<indexedmzML>` / `.mzML` adapter powered by `osi_ms_core::IndexedMzmlReader`.
 ///
 /// Supports lazy-streaming `500 MiB–2 GiB+` LC-MS runs, combined `zlib + Numpress` codecs
-/// (`MS:1002746..1002748`), streaming EIC extraction, and 3D PDA/DAD UV-Vis matrix import
-/// (`MS:1000806`).
+/// (`MS:1002746..1002748`), streaming EIC extraction, automatic broken-`<indexedmzML>`-offset
+/// recovery, and 3D PDA/DAD UV-Vis matrix import (`MS:1000806` & `MS:1000804`/`MS:1000617`).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct OsiIndexedMzmlAdapter;
 
@@ -49,7 +50,7 @@ impl MzmlAdapter for NativeWave1MzmlAdapter {
 impl OsiIndexedMzmlAdapter {
     /// Parse an in-memory `.mzML` / `<indexedmzML>` buffer via `osi_ms_core::IndexedMzmlReader`,
     /// optionally extracting additional EIC traces `(target_mz, ppm_tol)` from MS1 scans and
-    /// importing any 3D PDA matrix (`MS:1000806`).
+    /// importing any 3D PDA matrix (`MS:1000806` or `MS:1000804`/`MS:1000617`).
     pub fn parse_bytes_with_eics(
         &self,
         bytes: &[u8],
@@ -64,8 +65,25 @@ impl OsiIndexedMzmlAdapter {
             )));
         }
         let raw_sha256 = sha256_hex(bytes);
-        let cursor = Cursor::new(bytes);
-        self.parse_reader(cursor, raw_sha256, eic_targets, limits)
+        let first_attempt = IndexedMzmlReader::new(Cursor::new(bytes))
+            .map_err(map_ms_core_err)
+            .and_then(|idx| {
+                build_run_from_indexed_reader(idx, Some(bytes), raw_sha256.clone(), eic_targets, limits)
+            });
+
+        match first_attempt {
+            Ok(run) => Ok(run),
+            Err(err) if is_broken_index_error(&err) => {
+                if let Some(stripped) = strip_indexed_mzml_wrapper(bytes) {
+                    let idx = IndexedMzmlReader::new(Cursor::new(stripped))
+                        .map_err(map_ms_core_err)?;
+                    build_run_from_indexed_reader(idx, Some(stripped), raw_sha256, eic_targets, limits)
+                } else {
+                    Err(err)
+                }
+            }
+            Err(err) => Err(err),
+        }
     }
 
     /// Lazily stream an `.mzML` / `<indexedmzML>` file directly from disk using
@@ -77,9 +95,56 @@ impl OsiIndexedMzmlAdapter {
         eic_targets: &[(f64, f64)],
         limits: &IoLimits,
     ) -> Result<ChromRun, ChromIoError> {
+        let meta = std::fs::metadata(path).map_err(ChromIoError::Io)?;
+        let file_len = meta.len();
         let raw_sha256 = stream_file_sha256(path)?;
-        let idx = IndexedMzmlReader::open(path).map_err(map_ms_core_err)?;
-        build_run_from_indexed_reader(idx, raw_sha256, eic_targets, limits)
+
+        let first_attempt = IndexedMzmlReader::open(path)
+            .map_err(map_ms_core_err)
+            .and_then(|idx| {
+                let mut run = build_run_from_indexed_reader(
+                    idx,
+                    None,
+                    raw_sha256.clone(),
+                    eic_targets,
+                    limits,
+                )?;
+                // Check for MS:1000804 / MS:1000617 3D PDA if osi-ms-core returned none
+                if !run
+                    .channels
+                    .iter()
+                    .any(|c| matches!(c.kind, ChannelKind::PdaMatrix))
+                    && file_len <= limits.max_file_bytes as u64
+                {
+                    let mut file = File::open(path).map_err(ChromIoError::Io)?;
+                    if let Some(pda_ch) = extract_ms1000804_pda_from_reader(&mut file, limits)? {
+                        run.channels.push(pda_ch);
+                        run.validate_finite()?;
+                    }
+                }
+                Ok(run)
+            });
+
+        match first_attempt {
+            Ok(run) => Ok(run),
+            Err(err) if is_broken_index_error(&err) && file_len <= limits.max_file_bytes as u64 => {
+                let bytes = std::fs::read(path).map_err(ChromIoError::Io)?;
+                if let Some(stripped) = strip_indexed_mzml_wrapper(&bytes) {
+                    let idx = IndexedMzmlReader::new(Cursor::new(stripped))
+                        .map_err(map_ms_core_err)?;
+                    build_run_from_indexed_reader(
+                        idx,
+                        Some(stripped),
+                        raw_sha256,
+                        eic_targets,
+                        limits,
+                    )
+                } else {
+                    Err(err)
+                }
+            }
+            Err(err) => Err(err),
+        }
     }
 
     /// Lazily stream any `Read + Seek` `.mzML` / `<indexedmzML>` source via
@@ -92,8 +157,41 @@ impl OsiIndexedMzmlAdapter {
         limits: &IoLimits,
     ) -> Result<ChromRun, ChromIoError> {
         let idx = IndexedMzmlReader::new(reader).map_err(map_ms_core_err)?;
-        build_run_from_indexed_reader(idx, raw_sha256, eic_targets, limits)
+        build_run_from_indexed_reader(idx, None, raw_sha256, eic_targets, limits)
     }
+}
+
+fn is_broken_index_error(err: &ChromIoError) -> bool {
+    match err {
+        ChromIoError::InvalidXml(msg) => {
+            let l = msg.to_ascii_lowercase();
+            l.contains("at offset")
+                || l.contains("indexlist")
+                || l.contains("expected <chromatogram>")
+                || l.contains("expected <spectrum>")
+        }
+        _ => false,
+    }
+}
+
+/// Strip outer `<indexedmzML>` / `<indexList>` wrapper so `osi-ms-core` falls back to
+/// sequential scanning of the inner `<mzML ...>...</mzML>` document.
+fn strip_indexed_mzml_wrapper(bytes: &[u8]) -> Option<&[u8]> {
+    let start = find_subslice(bytes, b"<mzML")?;
+    let end_tag = b"</mzML>";
+    let rel_end = find_subslice(&bytes[start..], end_tag)?;
+    let end = start + rel_end + end_tag.len();
+    if start == 0 && end == bytes.len() {
+        return None;
+    }
+    Some(&bytes[start..end])
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
 }
 
 fn stream_file_sha256(path: &Path) -> Result<String, ChromIoError> {
@@ -117,21 +215,25 @@ fn stream_file_sha256(path: &Path) -> Result<String, ChromIoError> {
 
 fn build_run_from_indexed_reader<R: Read + Seek>(
     mut idx: IndexedMzmlReader<R>,
+    raw_bytes_opt: Option<&[u8]>,
     raw_sha256: String,
     eic_targets: &[(f64, f64)],
     limits: &IoLimits,
 ) -> Result<ChromRun, ChromIoError> {
     let mut channels: Vec<ChromChannel> = Vec::new();
 
-    // 1. Lazily decode each indexed <chromatogram> record on demand.
+    // 1. Lazily decode each indexed <chromatogram> record on demand (skipping zero-length traces).
     let chrom_ids: Vec<String> = idx
         .list_chromatogram_ids()
         .into_iter()
         .map(ToString::to_string)
         .collect();
-    for cid in chrom_ids {
+    for (c_idx, cid) in chrom_ids.into_iter().enumerate() {
         let trace = idx.read_chromatogram_by_id(&cid).map_err(map_ms_core_err)?;
-        channels.push(trace_to_channel(trace, limits)?);
+        if trace.rt_min.is_empty() {
+            continue;
+        }
+        channels.push(trace_to_channel(trace, c_idx, limits)?);
     }
 
     // 2. Stream MS1 spectra to extract requested EICs without loading all spectra into RAM.
@@ -172,62 +274,74 @@ fn build_run_from_indexed_reader<R: Read + Seek>(
                     limits.max_points_per_channel
                 )));
             }
+            let total_cells = n_t.checked_mul(n_wl).ok_or_else(|| {
+                ChromIoError::DecompressionBomb("mzML PDA matrix cell count overflow".into())
+            })?;
+            if total_cells > limits.max_uncompressed_bytes / 8 {
+                return Err(ChromIoError::DecompressionBomb(format!(
+                    "mzML PDA matrix cells {total_cells} exceed memory limit {}",
+                    limits.max_uncompressed_bytes / 8
+                )));
+            }
+            if pda.absorbance_au.len() != total_cells {
+                return Err(ChromIoError::InvalidXml(format!(
+                    "mzML PDA absorbance len {} != {n_t} * {n_wl}",
+                    pda.absorbance_au.len()
+                )));
+            }
             let mut rows = Vec::with_capacity(n_t);
             for t_idx in 0..n_t {
                 let start = t_idx * n_wl;
                 let end = start + n_wl;
                 rows.push(pda.absorbance_au[start..end].to_vec());
             }
-            // Pick representative UV wavelength closest to 254 nm for 1D overview trace
-            let rep_wl_idx = pda
-                .wavelengths_nm
-                .iter()
-                .enumerate()
-                .min_by(|(_, a), (_, b)| (*a - 254.0).abs().total_cmp(&(*b - 254.0).abs()))
-                .map(|(i, _)| i)
-                .unwrap_or(0);
-            let rep_wl = pda.wavelengths_nm[rep_wl_idx];
-            let rep_y: Vec<f64> = rows.iter().map(|r| r[rep_wl_idx]).collect();
-
-            channels.push(ChromChannel {
-                id: "pda_3d".into(),
-                name: format!(
-                    "3D PDA Matrix ({:.0}-{:.0} nm, slice {:.0} nm)",
-                    pda.wavelengths_nm.first().copied().unwrap_or(200.0),
-                    pda.wavelengths_nm.last().copied().unwrap_or(400.0),
-                    rep_wl
-                ),
-                kind: ChannelKind::PdaMatrix,
-                x_unit: AxisUnit::Minutes,
-                y_unit: "AU".into(),
-                x: pda.retention_times_min.clone(),
-                y: rep_y,
-                pda: Some(PdaMatrixData {
-                    retention_times_min: pda.retention_times_min,
-                    wavelengths_nm: pda.wavelengths_nm,
-                    absorbance_au: rows,
-                }),
-            });
+            channels.push(build_pda_channel(
+                pda.retention_times_min,
+                pda.wavelengths_nm,
+                rows,
+            ));
+        } else if let Some(raw) = raw_bytes_opt
+            && let Some(pda_ch) = extract_ms1000804_pda_from_bytes(raw, limits)?
+        {
+            channels.push(pda_ch);
         }
     }
 
     // 4. If no <chromatogram> or PDA/EIC traces existed, synthesize a streaming TIC from MS scans.
+    // Prefer MS1 scans; fall back to all MS levels only if no MS1 scans exist. Allow negative RT.
     if channels.is_empty() && idx.spectrum_count() > 0 {
-        let mut rt_min = Vec::new();
-        let mut tic = Vec::new();
-        for spec_res in idx.stream_spectra_in_rt_range(0.0, 1e9) {
+        let mut ms1_rt = Vec::new();
+        let mut ms1_tic = Vec::new();
+        let mut all_rt = Vec::new();
+        let mut all_tic = Vec::new();
+        for spec_res in idx.stream_spectra_in_rt_range(-1e9, 1e9) {
             let spec = spec_res.map_err(map_ms_core_err)?;
             if spec.retention_time_min.is_finite() {
+                if all_rt.len() >= limits.max_points_per_channel {
+                    return Err(ChromIoError::DecompressionBomb(format!(
+                        "streamed mzML TIC length exceeds limit {}",
+                        limits.max_points_per_channel
+                    )));
+                }
                 let sum: f64 = spec
                     .intensities
                     .iter()
                     .copied()
                     .filter(|v| v.is_finite() && *v >= 0.0)
                     .sum();
-                rt_min.push(spec.retention_time_min);
-                tic.push(sum);
+                all_rt.push(spec.retention_time_min);
+                all_tic.push(sum);
+                if spec.ms_level == 1 {
+                    ms1_rt.push(spec.retention_time_min);
+                    ms1_tic.push(sum);
+                }
             }
         }
+        let (rt_min, tic) = if !ms1_rt.is_empty() {
+            (ms1_rt, ms1_tic)
+        } else {
+            (all_rt, all_tic)
+        };
         if !rt_min.is_empty() {
             channels.push(ChromChannel {
                 id: "TIC_streamed".into(),
@@ -274,7 +388,12 @@ fn build_run_from_indexed_reader<R: Read + Seek>(
         channels,
         fractions: Vec::new(),
         events: Vec::new(),
-        time_volume_map: TimeVolumeMap::from_constant_flow(t0, t1.max(t0 + 1.0), 0.3, t0)?,
+        time_volume_map: TimeVolumeMap::from_constant_flow(
+            t0,
+            if t1 > t0 { t1 } else { t0 + 1.0 },
+            0.3,
+            t0,
+        )?,
         delay_config: DelayVolumeConfig::default(),
         column: ColumnMetadata::default(),
         sample: SampleMetadata {
@@ -288,8 +407,246 @@ fn build_run_from_indexed_reader<R: Read + Seek>(
     Ok(run)
 }
 
+fn build_pda_channel(
+    retention_times_min: Vec<f64>,
+    wavelengths_nm: Vec<f64>,
+    rows: Vec<Vec<f64>>,
+) -> ChromChannel {
+    let rep_wl_idx = wavelengths_nm
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| (*a - 254.0).abs().total_cmp(&(*b - 254.0).abs()))
+        .map(|(i, _)| i)
+        .unwrap_or(0);
+    let rep_wl = wavelengths_nm[rep_wl_idx];
+    let rep_y: Vec<f64> = rows.iter().map(|r| r[rep_wl_idx]).collect();
+
+    ChromChannel {
+        id: "pda_3d".into(),
+        name: format!(
+            "3D PDA Matrix ({:.0}-{:.0} nm, slice {:.0} nm)",
+            wavelengths_nm.first().copied().unwrap_or(200.0),
+            wavelengths_nm.last().copied().unwrap_or(400.0),
+            rep_wl
+        ),
+        kind: ChannelKind::PdaMatrix,
+        x_unit: AxisUnit::Minutes,
+        y_unit: "AU".into(),
+        x: retention_times_min.clone(),
+        y: rep_y,
+        pda: Some(PdaMatrixData {
+            retention_times_min,
+            wavelengths_nm,
+            absorbance_au: rows,
+        }),
+    }
+}
+
+fn extract_ms1000804_pda_from_reader<R: Read + Seek>(
+    reader: &mut R,
+    limits: &IoLimits,
+) -> Result<Option<ChromChannel>, ChromIoError> {
+    reader.seek(SeekFrom::Start(0)).map_err(ChromIoError::Io)?;
+    let mut buf = Vec::new();
+    let mut limited = reader.take((limits.max_file_bytes as u64) + 1);
+    limited.read_to_end(&mut buf).map_err(ChromIoError::Io)?;
+    if buf.len() > limits.max_file_bytes {
+        return Ok(None);
+    }
+    extract_ms1000804_pda_from_bytes(&buf, limits)
+}
+
+/// Extract 3D PDA / UV-Vis matrices from `MS:1000804` ("electromagnetic radiation spectrum")
+/// spectra containing `MS:1000617` ("wavelength array") + `MS:1000515` ("intensity array").
+fn extract_ms1000804_pda_from_bytes(
+    bytes: &[u8],
+    limits: &IoLimits,
+) -> Result<Option<ChromChannel>, ChromIoError> {
+    if find_subslice(bytes, b"MS:1000804").is_none() || find_subslice(bytes, b"MS:1000617").is_none()
+    {
+        return Ok(None);
+    }
+
+    let mut rt_min: Vec<f64> = Vec::new();
+    let mut wl_grid: Option<Vec<f64>> = None;
+    let mut rows: Vec<Vec<f64>> = Vec::new();
+    let max_cells = limits.max_uncompressed_bytes / 8;
+
+    let mut pos = 0usize;
+    while let Some(rel_804) = find_subslice(&bytes[pos..], b"MS:1000804") {
+        let hit = pos + rel_804;
+        // Locate enclosing `<spectrum ` and `</spectrum>`
+        let spec_start = bytes[pos..hit]
+            .windows(10)
+            .rposition(|w| w == b"<spectrum ")
+            .map(|rel| pos + rel);
+        let spec_end = find_subslice(&bytes[hit..], b"</spectrum>")
+            .map(|rel| hit + rel + b"</spectrum>".len());
+        let (Some(s_start), Some(s_end)) = (spec_start, spec_end) else {
+            pos = hit + 10;
+            continue;
+        };
+        pos = s_end;
+
+        let Ok(block) = std::str::from_utf8(&bytes[s_start..s_end]) else {
+            continue;
+        };
+        if !block.contains("MS:1000617") {
+            continue;
+        }
+        let Some(rt) = extract_scan_start_time_min(block) else {
+            continue;
+        };
+        if !rt.is_finite() {
+            continue;
+        }
+
+        let mut scan_wl: Option<Vec<f64>> = None;
+        let mut scan_int: Option<Vec<f64>> = None;
+        let mut bpos = 0usize;
+        while let Some(rel_bda) = block[bpos..].find("<binaryDataArray") {
+            let bda_start = bpos + rel_bda;
+            let Some(rel_end) = block[bda_start..].find("</binaryDataArray>") else {
+                break;
+            };
+            let bda_end = bda_start + rel_end + "</binaryDataArray>".len();
+            let bda = &block[bda_start..bda_end];
+            bpos = bda_end;
+
+            let is_wl = bda.contains("MS:1000617");
+            let is_int = bda.contains("MS:1000515");
+            if !is_wl && !is_int {
+                continue;
+            }
+            let is_f64 = bda.contains("MS:1000523");
+            let is_f32 = bda.contains("MS:1000521");
+            if !is_f64 && !is_f32 {
+                continue;
+            }
+            let is_zlib = bda.contains("MS:1000574");
+            let Some(b64_start) = bda.find("<binary>") else {
+                continue;
+            };
+            let content_start = b64_start + "<binary>".len();
+            let Some(b64_end) = bda[content_start..].find("</binary>") else {
+                continue;
+            };
+            let b64_str = bda[content_start..content_start + b64_end].trim();
+            let Ok(decoded) = BASE64.decode(b64_str) else {
+                continue;
+            };
+            let raw_floats = if is_zlib {
+                let mut dec = ZlibDecoder::new(&decoded[..]);
+                let mut out = Vec::new();
+                let mut lim = dec.by_ref().take((limits.max_uncompressed_bytes as u64) + 1);
+                if lim.read_to_end(&mut out).is_err() || out.len() > limits.max_uncompressed_bytes {
+                    return Err(ChromIoError::DecompressionBomb(
+                        "mzML MS:1000804 PDA binaryDataArray exceeded decompression limit".into(),
+                    ));
+                }
+                out
+            } else {
+                decoded
+            };
+            let vals: Vec<f64> = if is_f64 {
+                raw_floats
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .map(|c| f64::from_le_bytes(*c))
+                    .collect()
+            } else {
+                raw_floats
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|c| f32::from_le_bytes(*c) as f64)
+                    .collect()
+            };
+            if is_wl {
+                scan_wl = Some(vals);
+            } else if is_int {
+                scan_int = Some(vals);
+            }
+        }
+
+        let (Some(wls), Some(ints)) = (scan_wl, scan_int) else {
+            continue;
+        };
+        if wls.is_empty() || wls.len() != ints.len() {
+            continue;
+        }
+        if !wls.iter().all(|v| v.is_finite()) || !ints.iter().all(|v| v.is_finite()) {
+            continue;
+        }
+        if let Some(ref grid) = wl_grid {
+            if grid.len() != wls.len() {
+                continue;
+            }
+        } else {
+            wl_grid = Some(wls);
+        }
+
+        if rt_min.len() >= limits.max_points_per_channel {
+            return Err(ChromIoError::DecompressionBomb(format!(
+                "mzML MS:1000804 PDA scan count exceeds limit {}",
+                limits.max_points_per_channel
+            )));
+        }
+        let next_cells = (rt_min.len() + 1)
+            .checked_mul(ints.len())
+            .ok_or_else(|| ChromIoError::DecompressionBomb("PDA matrix cell overflow".into()))?;
+        if next_cells > max_cells {
+            return Err(ChromIoError::DecompressionBomb(format!(
+                "mzML MS:1000804 PDA matrix cells {next_cells} exceed memory limit {max_cells}"
+            )));
+        }
+
+        rt_min.push(rt);
+        rows.push(ints);
+    }
+
+    match wl_grid {
+        Some(wls) if !rt_min.is_empty() => Ok(Some(build_pda_channel(rt_min, wls, rows))),
+        _ => Ok(None),
+    }
+}
+
+fn extract_scan_start_time_min(block: &str) -> Option<f64> {
+    let idx = block.find("MS:1000016")?;
+    let line_start = block[..idx].rfind('<')?;
+    let line_end = idx + block[idx..].find('>')?;
+    let tag = &block[line_start..=line_end];
+    let val_str = extract_xml_attr(tag, "value")?;
+    let val: f64 = val_str.trim().parse().ok()?;
+    let unit_acc = extract_xml_attr(tag, "unitAccession").unwrap_or("");
+    let unit_name = extract_xml_attr(tag, "unitName").unwrap_or("");
+    if unit_acc == "UO:0000010" || unit_name.to_ascii_lowercase().starts_with("sec") {
+        Some(val / 60.0)
+    } else {
+        Some(val)
+    }
+}
+
+fn extract_xml_attr<'a>(tag: &'a str, key: &str) -> Option<&'a str> {
+    let pat_dq = format!(r#"{key}=""#);
+    if let Some(pos) = tag.find(&pat_dq) {
+        let start = pos + pat_dq.len();
+        let end = tag[start..].find('"')?;
+        return Some(&tag[start..start + end]);
+    }
+    let pat_sq = format!("{key}='");
+    if let Some(pos) = tag.find(&pat_sq) {
+        let start = pos + pat_sq.len();
+        let end = tag[start..].find('\'')?;
+        return Some(&tag[start..start + end]);
+    }
+    None
+}
+
 fn trace_to_channel(
     trace: ChromatogramTrace,
+    idx: usize,
     limits: &IoLimits,
 ) -> Result<ChromChannel, ChromIoError> {
     if trace.rt_min.len() != trace.intensities.len() {
@@ -309,16 +666,34 @@ fn trace_to_channel(
         )));
     }
 
+    let clean_id = if trace.id.trim().is_empty() {
+        format!("chromatogram_{idx}")
+    } else {
+        trace.id.clone()
+    };
+    let lower = clean_id.to_ascii_lowercase();
+
     let (kind, y_unit) = match trace.kind {
         ChromatogramKind::Tic => (ChannelKind::Tic, "counts"),
         ChromatogramKind::Bpc => (ChannelKind::Bpc, "counts"),
-        ChromatogramKind::Eic | ChromatogramKind::Sic => (
-            ChannelKind::Eic {
-                target_mz: trace.target_mz.unwrap_or(500.0),
-                ppm_tol: 10.0,
-            },
-            "counts",
-        ),
+        ChromatogramKind::Eic | ChromatogramKind::Sic => {
+            if let Some(mz) = trace.target_mz.filter(|v| v.is_finite() && *v > 0.0) {
+                (
+                    ChannelKind::Eic {
+                        target_mz: mz,
+                        ppm_tol: 10.0,
+                    },
+                    "counts",
+                )
+            } else {
+                (
+                    ChannelKind::Srm {
+                        transition: clean_id.clone(),
+                    },
+                    "counts",
+                )
+            }
+        }
         ChromatogramKind::UvAbsorbance => (
             ChannelKind::UvAbsorbance {
                 wavelength_nm: trace.wavelength_nm.unwrap_or(280.0),
@@ -326,26 +701,47 @@ fn trace_to_channel(
             "AU",
         ),
         ChromatogramKind::Elsd | ChromatogramKind::Other => {
-            let lower = trace.id.to_ascii_lowercase();
-            if lower.contains("bpc") {
+            if lower.contains("tic") {
+                (ChannelKind::Tic, "counts")
+            } else if lower.contains("bpc") {
                 (ChannelKind::Bpc, "counts")
-            } else if lower.contains("eic") || lower.contains("xic") {
+            } else if (lower.contains("eic") || lower.contains("xic"))
+                && let Some(mz) = trace.target_mz.filter(|v| v.is_finite() && *v > 0.0)
+            {
                 (
                     ChannelKind::Eic {
-                        target_mz: trace.target_mz.unwrap_or(500.0),
+                        target_mz: mz,
                         ppm_tol: 10.0,
                     },
                     "counts",
                 )
+            } else if lower.contains("srm")
+                || lower.contains("mrm")
+                || lower.contains("q1=")
+                || lower.contains("decoy")
+                || lower.contains("transition")
+                || lower.contains("chromatogram=spectrum=")
+            {
+                (
+                    ChannelKind::Srm {
+                        transition: clean_id.clone(),
+                    },
+                    "counts",
+                )
             } else {
-                (ChannelKind::Tic, "counts")
+                (
+                    ChannelKind::Other {
+                        label: clean_id.clone(),
+                    },
+                    "counts",
+                )
             }
         }
     };
 
     Ok(ChromChannel {
-        id: trace.id.clone(),
-        name: trace.id,
+        id: clean_id.clone(),
+        name: clean_id,
         kind,
         x_unit: AxisUnit::Minutes,
         y_unit: y_unit.into(),
@@ -369,6 +765,14 @@ fn map_ms_core_err(err: MsCoreError) -> ChromIoError {
     }
 }
 
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
 /// Synthetic `.mzML` chromatogram entry for unit tests and benchmarks.
 #[derive(Debug, Clone)]
 pub struct SyntheticMzmlChrom {
@@ -387,14 +791,14 @@ pub fn build_synthetic_mzml(
 ) -> Result<Vec<u8>, ChromIoError> {
     use std::io::Write as _;
 
+    let esc_title = xml_escape(title);
     let mut xml = String::new();
     let _ = writeln!(&mut xml, r#"<?xml version="1.0" encoding="UTF-8"?>"#);
     let _ = writeln!(
         &mut xml,
-        r#"<mzML xmlns="http://psi.hupo.org/ms/mzml" version="1.1.0" id="{}">"#,
-        title.replace('"', "")
+        r#"<mzML xmlns="http://psi.hupo.org/ms/mzml" version="1.1.0" id="{esc_title}">"#
     );
-    let _ = writeln!(&mut xml, r#"  <run id="{}">"#, title.replace('"', ""));
+    let _ = writeln!(&mut xml, r#"  <run id="{esc_title}">"#);
     let _ = writeln!(
         &mut xml,
         r#"    <chromatogramList count="{}">"#,
@@ -403,10 +807,10 @@ pub fn build_synthetic_mzml(
 
     for (idx, c) in chroms.iter().enumerate() {
         let len = c.times_min.len().min(c.intensities.len());
+        let esc_id = xml_escape(&c.id);
         let _ = writeln!(
             &mut xml,
-            r#"      <chromatogram index="{idx}" id="{}" defaultArrayLength="{len}">"#,
-            c.id
+            r#"      <chromatogram index="{idx}" id="{esc_id}" defaultArrayLength="{len}">"#
         );
         match c.kind {
             ChannelKind::Tic => {
@@ -425,6 +829,12 @@ pub fn build_synthetic_mzml(
                 let _ = writeln!(
                     &mut xml,
                     r#"        <cvParam cvRef="MS" accession="MS:1000627" name="selected ion current chromatogram" value="{target_mz}"/>"#
+                );
+            }
+            ChannelKind::Srm { .. } => {
+                let _ = writeln!(
+                    &mut xml,
+                    r#"        <cvParam cvRef="MS" accession="MS:1001473" name="selected reaction monitoring chromatogram"/>"#
                 );
             }
             _ => {

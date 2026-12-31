@@ -40,7 +40,9 @@ pub enum ChannelKind {
     Tic,
     Bpc,
     Eic { target_mz: f64, ppm_tol: f64 },
+    Srm { transition: String },
     PdaMatrix,
+    Other { label: String },
 }
 
 /// 3D Photodiode Array (PDA) spectrochromatogram matrix.
@@ -69,17 +71,43 @@ pub struct ChromChannel {
 }
 
 impl ChromChannel {
-    /// Convert y-values to absorbance units (AU), scaling `mAU` by `1e-3` if applicable.
+    /// Convert y-values to absorbance units (AU), scaling `mAU`/`mAbs`/`mOD` by `1e-3`
+    /// and `uAU`/`µAU` by `1e-6` if applicable.
     pub fn y_in_au(&self) -> Vec<f64> {
-        if self.y_unit.eq_ignore_ascii_case("mau") {
-            self.y.iter().map(|&v| v * 1e-3).collect()
-        } else {
-            self.y.clone()
-        }
+        let norm = self.y_unit.trim().to_ascii_lowercase();
+        let scale = match norm.as_str() {
+            "mau" | "mabs" | "mod" | "milliau" => 1e-3,
+            "uau" | "µau" | "μau" | "microau" => 1e-6,
+            _ => return self.y.clone(),
+        };
+        self.y.iter().map(|&v| v * scale).collect()
     }
 
-    /// Validate that all axis and intensity samples are finite and lengths match.
+    /// Validate that all axis, intensity, and channel-parameter values are finite and lengths match.
     pub fn validate_finite(&self) -> Result<(), ChromModelError> {
+        match self.kind {
+            ChannelKind::UvAbsorbance { wavelength_nm } if !wavelength_nm.is_finite() => {
+                return Err(ChromModelError::NonFiniteValue {
+                    field: format!("{}.kind.wavelength_nm", self.id),
+                    index: 0,
+                });
+            }
+            ChannelKind::Eic { target_mz, ppm_tol } => {
+                if !target_mz.is_finite() {
+                    return Err(ChromModelError::NonFiniteValue {
+                        field: format!("{}.kind.target_mz", self.id),
+                        index: 0,
+                    });
+                }
+                if !ppm_tol.is_finite() {
+                    return Err(ChromModelError::NonFiniteValue {
+                        field: format!("{}.kind.ppm_tol", self.id),
+                        index: 0,
+                    });
+                }
+            }
+            _ => {}
+        }
         if self.x.len() != self.y.len() {
             return Err(ChromModelError::InvalidSeriesLength(format!(
                 "channel '{}' x ({}) != y ({})",
@@ -293,9 +321,15 @@ impl ChromRun {
                     .find(|c| matches!(c.kind, ChannelKind::UvAbsorbance { .. }))
             })
             .or_else(|| {
-                self.channels
-                    .iter()
-                    .find(|c| matches!(c.kind, ChannelKind::Tic | ChannelKind::Bpc | ChannelKind::Eic { .. }))
+                self.channels.iter().find(|c| {
+                    matches!(
+                        c.kind,
+                        ChannelKind::Tic
+                            | ChannelKind::Bpc
+                            | ChannelKind::Eic { .. }
+                            | ChannelKind::Srm { .. }
+                    )
+                })
             })
             .or_else(|| self.channels.first())
     }

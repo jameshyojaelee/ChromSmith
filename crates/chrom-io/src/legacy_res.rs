@@ -106,9 +106,21 @@ impl LegacyResCompound {
             )));
         }
 
-        // Gather FAT sector indices from header DIFAT (109 entries at offset 76) + DIFAT chain
-        let mut fat_sector_ids = Vec::new();
+        if num_fat_sectors > limits.max_cfb_sectors || num_fat_sectors > total_file_sectors {
+            return Err(ChromIoError::CfbBoundsError(format!(
+                "declared FAT sector count {num_fat_sectors} exceeds bounds (file sectors {total_file_sectors}, limit {})",
+                limits.max_cfb_sectors
+            )));
+        }
+        let max_fat_sectors = num_fat_sectors.min(limits.max_cfb_sectors);
+
+        // Gather deduplicated FAT sector indices from header DIFAT (109 entries at offset 76) + DIFAT chain
+        let mut fat_sector_ids = Vec::with_capacity(max_fat_sectors.min(109));
+        let mut seen_fat_sids = HashSet::new();
         for i in 0..109 {
+            if fat_sector_ids.len() >= max_fat_sectors {
+                break;
+            }
             let sid = read_u32_le(bytes, 76 + i * 4)?;
             if sid == FREESECT || sid == ENDOFCHAIN {
                 continue;
@@ -118,13 +130,19 @@ impl LegacyResCompound {
                     "DIFAT FAT sector {sid} out of bounds (total {total_file_sectors})"
                 )));
             }
-            fat_sector_ids.push(sid);
+            if seen_fat_sids.insert(sid) {
+                fat_sector_ids.push(sid);
+            }
         }
 
-        // Follow extra DIFAT sectors if any (with cycle detection!)
+        // Follow extra DIFAT sectors if any (with cycle detection & bounded count!)
         let mut difat_cur = first_difat_sector;
         let mut visited_difat = HashSet::new();
-        for _ in 0..num_difat_sectors {
+        let max_difat_steps = num_difat_sectors.min(total_file_sectors);
+        for _ in 0..max_difat_steps {
+            if fat_sector_ids.len() >= max_fat_sectors {
+                break;
+            }
             if difat_cur == ENDOFCHAIN || difat_cur == FREESECT {
                 break;
             }
@@ -134,6 +152,9 @@ impl LegacyResCompound {
             let sec = sector_slice(bytes, sector_size, difat_cur)?;
             let entries_per_difat = sector_size / 4 - 1;
             for j in 0..entries_per_difat {
+                if fat_sector_ids.len() >= max_fat_sectors {
+                    break;
+                }
                 let sid = read_u32_le(sec, j * 4)?;
                 if sid != FREESECT && sid != ENDOFCHAIN {
                     if (sid as usize) >= total_file_sectors {
@@ -141,7 +162,9 @@ impl LegacyResCompound {
                             "extended DIFAT sector {sid} out of bounds"
                         )));
                     }
-                    fat_sector_ids.push(sid);
+                    if seen_fat_sids.insert(sid) {
+                        fat_sector_ids.push(sid);
+                    }
                 }
             }
             difat_cur = read_u32_le(sec, entries_per_difat * 4)?;
@@ -149,14 +172,14 @@ impl LegacyResCompound {
 
         if fat_sector_ids.len() < num_fat_sectors {
             return Err(ChromIoError::CfbBoundsError(format!(
-                "declared {num_fat_sectors} FAT sectors but only {} found",
+                "declared {num_fat_sectors} FAT sectors but only {} unique sectors found",
                 fat_sector_ids.len()
             )));
         }
 
-        // Build complete FAT table
-        let mut fat: Vec<u32> = Vec::with_capacity(fat_sector_ids.len() * (sector_size / 4));
-        for &fsid in fat_sector_ids.iter().take(num_fat_sectors.max(fat_sector_ids.len())) {
+        // Build complete FAT table strictly bounded by num_fat_sectors
+        let mut fat: Vec<u32> = Vec::with_capacity(num_fat_sectors * (sector_size / 4));
+        for &fsid in fat_sector_ids.iter().take(num_fat_sectors) {
             let sec = sector_slice(bytes, sector_size, fsid)?;
             for chunk in sec.as_chunks::<4>().0 {
                 fat.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
@@ -178,17 +201,22 @@ impl LegacyResCompound {
             ));
         }
 
-        // Parse directory entries
+        // Parse directory entries preserving original directory indices for tree traversal
+        const NOSTREAM: u32 = 0xFFFF_FFFF;
         struct DirEntry {
             name: String,
             obj_type: u8,
+            left_sibling: u32,
+            right_sibling: u32,
+            child_id: u32,
             start_sector: u32,
             stream_size: usize,
         }
-        let mut dir_entries = Vec::new();
+        let mut dir_entries: Vec<Option<DirEntry>> = Vec::new();
         for chunk in dir_bytes.as_chunks::<128>().0 {
             let obj_type = chunk[66];
             if obj_type == 0 {
+                dir_entries.push(None);
                 continue;
             }
             let name_byte_len = (read_u16_le(chunk, 64)? as usize).min(64);
@@ -201,6 +229,9 @@ impl LegacyResCompound {
                 u16s.push(code);
             }
             let name = String::from_utf16_lossy(&u16s);
+            let left_sibling = read_u32_le(chunk, 68)?;
+            let right_sibling = read_u32_le(chunk, 72)?;
+            let child_id = read_u32_le(chunk, 76)?;
             let start_sector = read_u32_le(chunk, 116)?;
             let size_lo = read_u32_le(chunk, 120)? as u64;
             let size_hi = if major_ver == 4 {
@@ -215,12 +246,15 @@ impl LegacyResCompound {
                     limits.max_uncompressed_bytes
                 )));
             }
-            dir_entries.push(DirEntry {
+            dir_entries.push(Some(DirEntry {
                 name,
                 obj_type,
+                left_sibling,
+                right_sibling,
+                child_id,
                 start_sector,
                 stream_size: stream_size_u64 as usize,
-            });
+            }));
         }
 
         // Build MiniFAT & MiniStream if root entry has one
@@ -239,7 +273,11 @@ impl LegacyResCompound {
             }
         }
 
-        let mini_stream = if let Some(root_entry) = dir_entries.iter().find(|d| d.obj_type == 5) {
+        let root_entry_opt = dir_entries
+            .iter()
+            .flatten()
+            .find(|d| d.obj_type == 5);
+        let mini_stream = if let Some(root_entry) = root_entry_opt {
             if root_entry.stream_size > 0 && root_entry.start_sector <= MAXREGSECT {
                 let mut raw = read_fat_chain(
                     bytes,
@@ -258,14 +296,57 @@ impl LegacyResCompound {
             Vec::new()
         };
 
+        // Traverse CFB red-black directory tree preserving full Storage/Stream paths;
+        // fall back to flat scan when Root Entry has NOSTREAM child (minimal synthetic CFB).
+        let mut ordered_streams: Vec<(String, usize)> = Vec::new();
+        if let Some(root_entry) = root_entry_opt
+            && root_entry.child_id != NOSTREAM
+        {
+            let mut visited_nodes: HashSet<usize> = HashSet::new();
+            let mut stack: Vec<(usize, String)> = vec![(root_entry.child_id as usize, String::new())];
+            while let Some((node_idx, prefix)) = stack.pop() {
+                if !visited_nodes.insert(node_idx) {
+                    continue;
+                }
+                let Some(Some(entry)) = dir_entries.get(node_idx) else {
+                    continue;
+                };
+                if entry.right_sibling != NOSTREAM {
+                    stack.push((entry.right_sibling as usize, prefix.clone()));
+                }
+                if entry.left_sibling != NOSTREAM {
+                    stack.push((entry.left_sibling as usize, prefix.clone()));
+                }
+                let full_path = if prefix.is_empty() {
+                    entry.name.clone()
+                } else {
+                    format!("{prefix}/{}", entry.name)
+                };
+                if entry.obj_type == 1 && entry.child_id != NOSTREAM {
+                    // Storage directory node
+                    stack.push((entry.child_id as usize, full_path));
+                } else if entry.obj_type == 2 {
+                    ordered_streams.push((full_path, node_idx));
+                }
+            }
+        } else {
+            for (idx, opt) in dir_entries.iter().enumerate() {
+                if let Some(entry) = opt
+                    && entry.obj_type == 2
+                {
+                    ordered_streams.push((entry.name.clone(), idx));
+                }
+            }
+        }
+
         // Extract user streams (obj_type == 2)
         let mut streams = BTreeMap::new();
         let mut total_extracted: usize = 0;
 
-        for entry in dir_entries {
-            if entry.obj_type != 2 {
+        for (full_path, node_idx) in ordered_streams {
+            let Some(Some(entry)) = dir_entries.get(node_idx) else {
                 continue;
-            }
+            };
             if streams.len() >= limits.max_entries {
                 return Err(ChromIoError::DecompressionBomb(format!(
                     "CFB stream count exceeds max_entries {}",
@@ -301,8 +382,8 @@ impl LegacyResCompound {
                 )?;
                 if raw.len() < entry.stream_size {
                     return Err(ChromIoError::TruncatedInput(format!(
-                        "CFB stream '{}' shorter than declared size {}",
-                        entry.name, entry.stream_size
+                        "CFB stream '{full_path}' shorter than declared size {}",
+                        entry.stream_size
                     )));
                 }
                 raw.truncate(entry.stream_size);
@@ -310,7 +391,7 @@ impl LegacyResCompound {
             };
 
             total_extracted = total_extracted.saturating_add(data.len());
-            streams.insert(entry.name, data);
+            streams.insert(full_path, data);
         }
 
         Ok(streams)
@@ -321,6 +402,15 @@ impl LegacyResCompound {
         let raw_sha256 = sha256_hex(bytes);
         let streams = Self::read_cfb_streams(bytes, limits)?;
 
+        let find_stream = |leaf: &str| -> Option<&Vec<u8>> {
+            streams.get(leaf).or_else(|| {
+                streams
+                    .iter()
+                    .find(|(k, _)| k.rsplit('/').next() == Some(leaf))
+                    .map(|(_, v)| v)
+            })
+        };
+
         // Read optional Metadata JSON stream
         let mut run_id = "legacy-res-run".to_string();
         let mut title = "Legacy Purification Run".to_string();
@@ -328,7 +418,7 @@ impl LegacyResCompound {
         let mut column = ColumnMetadata::default();
         let mut fractions = Vec::new();
 
-        if let Some(meta_bytes) = streams.get("Metadata") {
+        if let Some(meta_bytes) = find_stream("Metadata") {
             let meta: serde_json::Value = serde_json::from_slice(meta_bytes).map_err(|e| {
                 ChromIoError::InvalidArchive(format!("legacy .res Metadata JSON error: {e}"))
             })?;
@@ -353,19 +443,20 @@ impl LegacyResCompound {
                 }
         }
 
-        if let Some(frac_bytes) = streams.get("Fractions") {
+        if let Some(frac_bytes) = find_stream("Fractions") {
             fractions = serde_json::from_slice(frac_bytes).map_err(|e| {
                 ChromIoError::InvalidArchive(format!("legacy .res Fractions JSON error: {e}"))
             })?;
         }
 
-        // Decode curve streams prefixed with `Curve_` or matching known curve names
+        // Decode curve streams prefixed with `Curve_` (flat or inside a storage)
         let mut channels = Vec::new();
         for (name, data) in &streams {
-            if !name.starts_with("Curve_") {
+            let leaf = name.rsplit('/').next().unwrap_or(name);
+            if !leaf.starts_with("Curve_") {
                 continue;
             }
-            let ch = decode_legacy_curve_stream(name, data, limits.max_points_per_channel)?;
+            let ch = decode_legacy_curve_stream(leaf, data, limits.max_points_per_channel)?;
             channels.push(ch);
         }
 

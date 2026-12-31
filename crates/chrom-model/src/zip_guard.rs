@@ -76,15 +76,36 @@ pub fn read_zip_guarded(
         ));
     }
 
-    // Locate End of Central Directory (EOCD) scanning backward within last 65557 bytes
+    // Locate End of Central Directory (EOCD) scanning backward within last 65557 bytes.
+    // Accept exact EOF match first; fall back to trailing NUL-padded block-aligned ZIPs
+    // (used by real FPLC instrument curve containers) while verifying CD bounds.
     let search_start = bytes.len().saturating_sub(65_557);
     let mut eocd_pos = None;
     for pos in (search_start..=bytes.len() - 22).rev() {
         if read_u32_le(bytes, pos)? == EOCD_SIG {
             let comment_len = read_u16_le(bytes, pos + 20)? as usize;
-            if pos + 22 + comment_len == bytes.len() {
+            if let Some(after) = pos.checked_add(22).and_then(|v| v.checked_add(comment_len))
+                && after == bytes.len()
+            {
                 eocd_pos = Some(pos);
                 break;
+            }
+        }
+    }
+    if eocd_pos.is_none() {
+        for pos in (search_start..=bytes.len() - 22).rev() {
+            if read_u32_le(bytes, pos)? == EOCD_SIG {
+                let comment_len = read_u16_le(bytes, pos + 20)? as usize;
+                let cd_size = read_u32_le(bytes, pos + 12)? as usize;
+                let cd_offset = read_u32_le(bytes, pos + 16)? as usize;
+                if let Some(after) = pos.checked_add(22).and_then(|v| v.checked_add(comment_len))
+                    && after <= bytes.len()
+                    && cd_offset.checked_add(cd_size).is_some_and(|end| end <= pos)
+                    && bytes[after..].iter().all(|&b| b == 0)
+                {
+                    eocd_pos = Some(pos);
+                    break;
+                }
             }
         }
     }
@@ -116,7 +137,10 @@ pub fn read_zip_guarded(
     let mut cursor = cd_offset;
 
     for _ in 0..entry_count {
-        if cursor + 46 > cd_end {
+        let name_start = cursor
+            .checked_add(46)
+            .ok_or_else(|| ChromModelError::ArchiveFormat("central directory offset overflow".into()))?;
+        if name_start > cd_end {
             return Err(ChromModelError::ArchiveFormat(
                 "truncated central directory header".into(),
             ));
@@ -129,32 +153,67 @@ pub fn read_zip_guarded(
 
         let method = read_u16_le(bytes, cursor + 10)?;
         let expected_crc = read_u32_le(bytes, cursor + 16)?;
-        let comp_size = read_u32_le(bytes, cursor + 20)? as usize;
-        let declared_uncomp_size = read_u32_le(bytes, cursor + 24)? as usize;
+        let raw_comp_size = read_u32_le(bytes, cursor + 20)?;
+        let raw_uncomp_size = read_u32_le(bytes, cursor + 24)?;
         let name_len = read_u16_le(bytes, cursor + 28)? as usize;
         let extra_len = read_u16_le(bytes, cursor + 30)? as usize;
         let comment_len = read_u16_le(bytes, cursor + 32)? as usize;
-        let lfh_offset = read_u32_le(bytes, cursor + 42)? as usize;
+        let raw_lfh_offset = read_u32_le(bytes, cursor + 42)?;
 
-        let name_start = cursor + 46;
-        let name_end = name_start + name_len;
-        let next_cursor = name_end + extra_len + comment_len;
+        let name_end = name_start
+            .checked_add(name_len)
+            .ok_or_else(|| ChromModelError::ArchiveFormat("entry name length overflow".into()))?;
+        let extra_end = name_end
+            .checked_add(extra_len)
+            .ok_or_else(|| ChromModelError::ArchiveFormat("entry extra length overflow".into()))?;
+        let next_cursor = extra_end
+            .checked_add(comment_len)
+            .ok_or_else(|| ChromModelError::ArchiveFormat("entry comment length overflow".into()))?;
         if next_cursor > cd_end {
             return Err(ChromModelError::ArchiveFormat(
                 "central directory entry exceeds directory bounds".into(),
             ));
         }
 
-        let name = std::str::from_utf8(&bytes[name_start..name_end])
-            .map_err(|_| ChromModelError::ArchiveFormat("non-UTF8 ZIP entry name".into()))?
-            .to_string();
+        let raw_name = std::str::from_utf8(&bytes[name_start..name_end])
+            .map_err(|_| ChromModelError::ArchiveFormat("non-UTF8 ZIP entry name".into()))?;
+        validate_zip_path(raw_name)?;
+        let name = raw_name.replace('\\', "/");
         validate_zip_path(&name)?;
+
+        // Parse optional ZIP64 extended information extra field (header ID 0x0001)
+        let mut comp_size_u64 = raw_comp_size as u64;
+        let mut uncomp_size_u64 = raw_uncomp_size as u64;
+        let mut lfh_offset_u64 = raw_lfh_offset as u64;
+        if raw_uncomp_size == u32::MAX || raw_comp_size == u32::MAX || raw_lfh_offset == u32::MAX {
+            parse_zip64_extra(
+                &bytes[name_end..extra_end],
+                raw_uncomp_size == u32::MAX,
+                raw_comp_size == u32::MAX,
+                raw_lfh_offset == u32::MAX,
+                &mut uncomp_size_u64,
+                &mut comp_size_u64,
+                &mut lfh_offset_u64,
+            )?;
+        }
+
+        let comp_size = usize::try_from(comp_size_u64)
+            .map_err(|_| ChromModelError::ZipSafetyLimit("ZIP64 compressed size exceeds usize".into()))?;
+        let declared_uncomp_size = usize::try_from(uncomp_size_u64)
+            .map_err(|_| ChromModelError::ZipSafetyLimit("ZIP64 uncompressed size exceeds usize".into()))?;
+        let lfh_offset = usize::try_from(lfh_offset_u64)
+            .map_err(|_| ChromModelError::ArchiveFormat("ZIP64 local header offset exceeds usize".into()))?;
 
         cursor = next_cursor;
 
         // Skip directory placeholders
         if name.ends_with('/') {
             continue;
+        }
+        if result.contains_key(&name) {
+            return Err(ChromModelError::ArchiveFormat(format!(
+                "duplicate ZIP entry '{name}' rejected"
+            )));
         }
 
         // Pre-check declared uncompressed size & ratio against bomb limits
@@ -164,7 +223,7 @@ pub fn read_zip_guarded(
                 limits.max_uncompressed_bytes
             )));
         }
-        if comp_size > 0 && declared_uncomp_size > 1024 {
+        if comp_size > 0 && declared_uncomp_size > 64 * 1024 {
             let ratio = declared_uncomp_size as f64 / comp_size as f64;
             if ratio > limits.max_compression_ratio {
                 return Err(ChromModelError::ZipSafetyLimit(format!(
@@ -175,7 +234,10 @@ pub fn read_zip_guarded(
         }
 
         // Parse Local File Header
-        if lfh_offset + 30 > bytes.len() {
+        let lfh_hdr_end = lfh_offset
+            .checked_add(30)
+            .ok_or_else(|| ChromModelError::ArchiveFormat("local header offset overflow".into()))?;
+        if lfh_hdr_end > bytes.len() {
             return Err(ChromModelError::ArchiveFormat(
                 "truncated local file header".into(),
             ));
@@ -228,7 +290,7 @@ pub fn read_zip_guarded(
                         limits.max_uncompressed_bytes
                     )));
                 }
-                if comp_size > 0 && out.len() > 1024 {
+                if comp_size > 0 && out.len() > 64 * 1024 {
                     let actual_ratio = out.len() as f64 / comp_size as f64;
                     if actual_ratio > limits.max_compression_ratio {
                         return Err(ChromModelError::ZipSafetyLimit(format!(
@@ -350,6 +412,51 @@ pub fn write_zip_entries(entries: &[ZipEntryInput]) -> Result<Vec<u8>, ChromMode
     Ok(out)
 }
 
+fn parse_zip64_extra(
+    extra: &[u8],
+    need_uncomp: bool,
+    need_comp: bool,
+    need_offset: bool,
+    uncomp_out: &mut u64,
+    comp_out: &mut u64,
+    offset_out: &mut u64,
+) -> Result<(), ChromModelError> {
+    let mut pos = 0usize;
+    while pos + 4 <= extra.len() {
+        let header_id = read_u16_le(extra, pos)?;
+        let data_size = read_u16_le(extra, pos + 2)? as usize;
+        let data_start = pos + 4;
+        let data_end = data_start
+            .checked_add(data_size)
+            .ok_or_else(|| ChromModelError::ArchiveFormat("ZIP64 extra field overflow".into()))?;
+        if data_end > extra.len() {
+            return Err(ChromModelError::ArchiveFormat(
+                "truncated ZIP extra field".into(),
+            ));
+        }
+        if header_id == 0x0001 {
+            let field = &extra[data_start..data_end];
+            let mut fpos = 0usize;
+            if need_uncomp {
+                *uncomp_out = read_u64_le(field, fpos)?;
+                fpos += 8;
+            }
+            if need_comp {
+                *comp_out = read_u64_le(field, fpos)?;
+                fpos += 8;
+            }
+            if need_offset {
+                *offset_out = read_u64_le(field, fpos)?;
+            }
+            return Ok(());
+        }
+        pos = data_end;
+    }
+    Err(ChromModelError::ArchiveFormat(
+        "ZIP64 sentinel present without ZIP64 extra field (0x0001)".into(),
+    ))
+}
+
 fn read_u16_le(buf: &[u8], off: usize) -> Result<u16, ChromModelError> {
     let slice = buf
         .get(off..off + 2)
@@ -362,4 +469,11 @@ fn read_u32_le(buf: &[u8], off: usize) -> Result<u32, ChromModelError> {
         .get(off..off + 4)
         .ok_or_else(|| ChromModelError::ArchiveFormat("unexpected EOF reading u32".into()))?;
     Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+}
+
+fn read_u64_le(buf: &[u8], off: usize) -> Result<u64, ChromModelError> {
+    let slice = buf
+        .get(off..off + 8)
+        .ok_or_else(|| ChromModelError::ArchiveFormat("unexpected EOF reading u64".into()))?;
+    Ok(u64::from_le_bytes(slice.try_into().unwrap()))
 }

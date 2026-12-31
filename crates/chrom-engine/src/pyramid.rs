@@ -139,6 +139,9 @@ impl MinMaxPyramid {
             return Vec::new();
         }
         let n = self.raw_x.len();
+        if x_end < self.raw_x[0] || x_start > self.raw_x[n - 1] {
+            return Vec::new();
+        }
         let i0 = self.raw_x.partition_point(|&x| x < x_start).saturating_sub(1);
         let i1 = self.raw_x.partition_point(|&x| x <= x_end).min(n);
         if i1 <= i0 {

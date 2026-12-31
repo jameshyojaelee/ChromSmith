@@ -209,6 +209,12 @@ pub fn apply_injection_zero_and_delay(
     let inj_t = run
         .injection_time_min()
         .unwrap_or(run.time_volume_map.injection_time_min);
+    let tv_map = if (run.time_volume_map.injection_time_min - inj_t).abs() > 1e-12 {
+        Some(run.time_volume_map.with_injection_zero(inj_t)?)
+    } else {
+        None
+    };
+    let map_ref = tv_map.as_ref().unwrap_or(&run.time_volume_map);
 
     let fractions = run
         .fractions
@@ -216,18 +222,12 @@ pub fn apply_injection_zero_and_delay(
         .map(|f| {
             // If start_time_min/end_time_min are recorded, compute exact dynamic-flow volume!
             let c_start = if let Some(t) = f.start_time_min {
-                run.time_volume_map
-                    .with_injection_zero(inj_t)
-                    .and_then(|m| m.time_to_volume_ml(t))
-                    .unwrap_or(f.start_volume_ml)
+                map_ref.time_to_volume_ml(t).unwrap_or(f.start_volume_ml)
             } else {
                 f.start_volume_ml
             };
             let c_end = if let Some(t) = f.end_time_min {
-                run.time_volume_map
-                    .with_injection_zero(inj_t)
-                    .and_then(|m| m.time_to_volume_ml(t))
-                    .unwrap_or(f.end_volume_ml)
+                map_ref.time_to_volume_ml(t).unwrap_or(f.end_volume_ml)
             } else {
                 f.end_volume_ml
             };
@@ -352,9 +352,16 @@ pub fn compute_pool_yield(
     let mut integrated_au_ml = 0.0_f64;
     let mut max_au = 0.0_f64;
 
-    // Estimate local buffer baseline from flanks of the pool window if no explicit baseline supplied
+    // Estimate local buffer baseline anchored across the full pool endpoints [uv_start, uv_end]
+    // so every fraction uses the single continuous pool baseline (no per-fraction sawtooth reset!).
     let auto_base = if baseline_au.is_none() {
-        Some(estimate_local_linear_baseline(&vols, &y_au, uv_start, uv_end))
+        let (b0, b1) = estimate_local_linear_baseline(&vols, &y_au, uv_start, uv_end);
+        Some(LinearBaselineSpan {
+            x0: uv_start,
+            x1: uv_end,
+            y0: b0,
+            y1: b1,
+        })
     } else {
         None
     };
@@ -451,8 +458,22 @@ pub fn compute_a260_a280_ratio(
     let base280 = estimate_local_linear_baseline(&v280, &y280, uv_start, uv_end);
     let base260 = estimate_local_linear_baseline(&v260, &y260, uv_start, uv_end);
 
-    let (net280, _) = integrate_window_trapezoid(&v280, &y280, None, Some(base280), uv_start, uv_end);
-    let (net260, _) = integrate_window_trapezoid(&v260, &y260, None, Some(base260), uv_start, uv_end);
+    let span280 = LinearBaselineSpan {
+        x0: uv_start,
+        x1: uv_end,
+        y0: base280.0,
+        y1: base280.1,
+    };
+    let span260 = LinearBaselineSpan {
+        x0: uv_start,
+        x1: uv_end,
+        y0: base260.0,
+        y1: base260.1,
+    };
+    let (net280, _) =
+        integrate_window_trapezoid(&v280, &y280, None, Some(span280), uv_start, uv_end);
+    let (net260, _) =
+        integrate_window_trapezoid(&v260, &y260, None, Some(span260), uv_start, uv_end);
 
     if net280 <= 1e-12 {
         return Err(ChromDspError::InvalidInput(
@@ -561,6 +582,11 @@ pub fn estimate_apparent_sec_mw(
         ));
     }
     let slope = sxy / sxx;
+    if !slope.is_finite() || slope >= 0.0 {
+        return Err(ChromDspError::InvalidInput(format!(
+            "SEC calibration slope must be strictly negative (larger globular MW elutes earlier); got {slope:.4}"
+        )));
+    }
     let intercept = mean_y - slope * mean_x;
     let ss_res: f64 = xs
         .iter()
@@ -612,9 +638,6 @@ pub fn estimate_apparent_sec_mw(
     }
 
     let apparent_mw_kda = 10.0_f64.powf(intercept + slope * kav);
-    if slope >= 0.0 {
-        warnings.push("Non-physical non-negative SEC calibration slope detected.".into());
-    }
 
     Ok(SecMwEstimate {
         label: SEC_MW_LABEL.to_string(),
@@ -628,29 +651,48 @@ pub fn estimate_apparent_sec_mw(
     })
 }
 
+#[derive(Debug, Clone, Copy)]
+struct LinearBaselineSpan {
+    x0: f64,
+    x1: f64,
+    y0: f64,
+    y1: f64,
+}
+
+impl LinearBaselineSpan {
+    fn eval(&self, x: f64) -> f64 {
+        let span = self.x1 - self.x0;
+        if span.abs() <= 1e-15 {
+            return 0.5 * (self.y0 + self.y1);
+        }
+        let t = ((x - self.x0) / span).clamp(0.0, 1.0);
+        self.y0 + t * (self.y1 - self.y0)
+    }
+}
+
 /// Estimate linear local buffer baseline `(y_left, y_right)` across `[v_start, v_end]`
-/// using the minimum/lower-percentile boundary flanking the peak window.
+/// using the robust 10th-percentile of flanking baseline samples (avoids single-point min bias).
 fn estimate_local_linear_baseline(x: &[f64], y: &[f64], v_start: f64, v_end: f64) -> (f64, f64) {
     let span = (v_end - v_start).max(0.5);
-    let left_flank = sample_min_in_range(x, y, v_start - 0.5 * span, v_start)
+    let left_flank = sample_quantile_in_range(x, y, v_start - 0.5 * span, v_start, 0.10)
         .unwrap_or_else(|| interp_at(x, y, v_start));
-    let right_flank = sample_min_in_range(x, y, v_end, v_end + 0.5 * span)
+    let right_flank = sample_quantile_in_range(x, y, v_end, v_end + 0.5 * span, 0.10)
         .unwrap_or_else(|| interp_at(x, y, v_end));
     (left_flank, right_flank)
 }
 
-fn sample_min_in_range(x: &[f64], y: &[f64], a: f64, b: f64) -> Option<f64> {
-    let mut best = f64::INFINITY;
-    let mut found = false;
-    for (&xv, &yv) in x.iter().zip(y.iter()) {
-        if xv >= a && xv <= b {
-            if yv < best {
-                best = yv;
-            }
-            found = true;
-        }
+fn sample_quantile_in_range(x: &[f64], y: &[f64], a: f64, b: f64, q: f64) -> Option<f64> {
+    let mut vals: Vec<f64> = x
+        .iter()
+        .zip(y.iter())
+        .filter_map(|(&xv, &yv)| (xv >= a && xv <= b && yv.is_finite()).then_some(yv))
+        .collect();
+    if vals.is_empty() {
+        return None;
     }
-    if found { Some(best) } else { None }
+    vals.sort_by(|u, v| u.total_cmp(v));
+    let idx = (((vals.len() - 1) as f64) * q.clamp(0.0, 1.0)).round() as usize;
+    Some(vals[idx.min(vals.len() - 1)])
 }
 
 fn interp_at(x: &[f64], y: &[f64], target: f64) -> f64 {
@@ -680,7 +722,7 @@ fn integrate_window_trapezoid(
     x: &[f64],
     y: &[f64],
     explicit_baseline: Option<&[f64]>,
-    linear_baseline: Option<(f64, f64)>,
+    linear_baseline: Option<LinearBaselineSpan>,
     win_start: f64,
     win_end: f64,
 ) -> (f64, f64) {
@@ -691,9 +733,8 @@ fn integrate_window_trapezoid(
     let base_at = |xv: f64| -> f64 {
         if let Some(b) = explicit_baseline {
             interp_at(x, b, xv)
-        } else if let Some((b0, b1)) = linear_baseline {
-            let t = ((xv - win_start) / (win_end - win_start)).clamp(0.0, 1.0);
-            b0 + t * (b1 - b0)
+        } else if let Some(span) = linear_baseline {
+            span.eval(xv)
         } else {
             0.0
         }

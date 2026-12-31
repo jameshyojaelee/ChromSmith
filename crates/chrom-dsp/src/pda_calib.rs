@@ -72,11 +72,14 @@ pub struct CalibrationResult {
     pub slope: f64,
     pub intercept: f64,
     pub r_squared_weighted: f64,
-    /// Residual standard deviation `sigma` used for ICH Q2(R2) LOD/LOQ.
+    /// ICH Q2(R2) WLS y-intercept standard error used for LOD/LOQ:
+    /// $s_{b_0} = \hat{\sigma}_0 \sqrt{\frac{1}{\sum w_i} + \frac{\bar{x}_w^2}{S_{xx,w}}}$,
+    /// where $\hat{\sigma}_0 = \sqrt{\frac{\sum w_i (y_i - \hat{y}_i)^2}{n - 2}}$.
+    /// Strictly invariant to weight scaling and immune to high-concentration leverage inflation.
     pub residual_sigma: f64,
-    /// ICH Q2(R2) Limit of Detection: `3.3 * sigma / slope`.
+    /// ICH Q2(R2) Limit of Detection: `3.3 * s_b0 / slope`.
     pub lod: f64,
-    /// ICH Q2(R2) Limit of Quantitation: `10.0 * sigma / slope`.
+    /// ICH Q2(R2) Limit of Quantitation: `10.0 * s_b0 / slope`.
     pub loq: f64,
     pub max_abs_relative_error_pct: f64,
     pub lowest_level_abs_relative_error_pct: f64,
@@ -134,6 +137,38 @@ pub fn analyze_pda_homogeneity(
         ));
     }
 
+    // Validate all axes, row lengths, and values are finite up front (prevents ragged-row panics)
+    let n_wl = pda.wavelengths_nm.len();
+    for (i, &t) in pda.retention_times_min.iter().enumerate() {
+        if !t.is_finite() {
+            return Err(ChromDspError::NonFiniteValue(format!(
+                "pda.retention_times_min[{i}]"
+            )));
+        }
+    }
+    for (w, &wl) in pda.wavelengths_nm.iter().enumerate() {
+        if !wl.is_finite() {
+            return Err(ChromDspError::NonFiniteValue(format!(
+                "pda.wavelengths_nm[{w}]"
+            )));
+        }
+    }
+    for (r, row) in pda.absorbance_au.iter().enumerate() {
+        if row.len() != n_wl {
+            return Err(ChromDspError::InvalidInput(format!(
+                "PDA absorbance row {r} length ({}) != wavelengths length ({n_wl})",
+                row.len()
+            )));
+        }
+        for (c, &val) in row.iter().enumerate() {
+            if !val.is_finite() {
+                return Err(ChromDspError::NonFiniteValue(format!(
+                    "pda.absorbance_au[{r}][{c}]"
+                )));
+            }
+        }
+    }
+
     // Collect indices inside window
     let indices: Vec<usize> = pda
         .retention_times_min
@@ -153,27 +188,35 @@ pub fn analyze_pda_homogeneity(
         ));
     }
 
-    // Estimate local baseline spectrum from window endpoints
-    let n_wl = pda.wavelengths_nm.len();
+    // Linearly interpolate baseline spectrum between window endpoints [i_first, i_last]
+    // at each scan's retention time t_i (prevents false heterogeneity under LC gradient drift).
     let i_first = indices[0];
     let i_last = *indices.last().unwrap();
-    let base_spec: Vec<f64> = (0..n_wl)
-        .map(|w| 0.5 * (pda.absorbance_au[i_first][w] + pda.absorbance_au[i_last][w]))
-        .collect();
+    let t_first = pda.retention_times_min[i_first];
+    let t_last = pda.retention_times_min[i_last];
+    let t_span = t_last - t_first;
 
-    // Locate apex scan (maximum total spectral intensity) and peak max absorbance AU
+    let baseline_at = |i: usize, w: usize| -> f64 {
+        let alpha = if t_span.abs() > 1e-12 {
+            ((pda.retention_times_min[i] - t_first) / t_span).clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        (1.0 - alpha) * pda.absorbance_au[i_first][w] + alpha * pda.absorbance_au[i_last][w]
+    };
+
+    // Locate apex scan (maximum net spectral norm) and peak max raw absorbance AU
     let mut apex_i = indices[0];
     let mut apex_norm = 0.0_f64;
     let mut max_abs_au = f64::NEG_INFINITY;
 
     for &i in &indices {
         let mut sq = 0.0_f64;
-        for w in 0..n_wl {
-            let raw = pda.absorbance_au[i][w];
+        for (w, &raw) in pda.absorbance_au[i].iter().enumerate().take(n_wl) {
             if raw > max_abs_au {
                 max_abs_au = raw;
             }
-            let net = (raw - base_spec[w]).max(0.0);
+            let net = raw - baseline_at(i, w);
             sq += net * net;
         }
         let norm = sq.sqrt();
@@ -190,16 +233,16 @@ pub fn analyze_pda_homogeneity(
     }
 
     let apex_spec: Vec<f64> = (0..n_wl)
-        .map(|w| (pda.absorbance_au[apex_i][w] - base_spec[w]).max(0.0))
+        .map(|w| pda.absorbance_au[apex_i][w] - baseline_at(apex_i, w))
         .collect();
 
-    // Compare every scan above 10% of apex norm against the apex spectrum
+    // Compare every scan above 10% of apex norm against the apex spectrum (unbiased signed residuals)
     let mut sims = Vec::new();
     for &i in &indices {
         let mut dot = 0.0_f64;
         let mut sq = 0.0_f64;
         for w in 0..n_wl {
-            let v = (pda.absorbance_au[i][w] - base_spec[w]).max(0.0);
+            let v = pda.absorbance_au[i][w] - baseline_at(i, w);
             dot += v * apex_spec[w];
             sq += v * v;
         }
@@ -341,10 +384,10 @@ pub fn fit_calibration_curve(
     }
     let intercept = mean_yw - slope * mean_xw;
 
+    let lowest_conc = xs.iter().copied().fold(f64::INFINITY, f64::min);
     let mut ss_res_w = 0.0;
     let mut residuals = Vec::with_capacity(xs.len());
     let mut max_abs_rel_err = 0.0_f64;
-    let mut lowest_conc = f64::INFINITY;
     let mut lowest_err = 0.0_f64;
 
     for i in 0..xs.len() {
@@ -358,8 +401,8 @@ pub fn fit_calibration_curve(
         if abs_err > max_abs_rel_err {
             max_abs_rel_err = abs_err;
         }
-        if xs[i] < lowest_conc {
-            lowest_conc = xs[i];
+        // Check ALL replicates at the lowest nominal concentration
+        if (xs[i] - lowest_conc).abs() <= 1e-12 * lowest_conc.max(1.0) && abs_err > lowest_err {
             lowest_err = abs_err;
         }
         residuals.push(CalibrationPointResidual {
@@ -376,12 +419,15 @@ pub fn fit_calibration_curve(
         1.0
     };
 
-    // ICH Q2(R2) residual standard deviation sigma:
-    // Use weighted residual variance normalized by mean weight (or low-end variance for WLS)
-    // so LOD/LOQ reflect noise in the low-concentration regime accurately!
+    // ICH Q2(R2) WLS y-intercept standard error:
+    //   s_{b0} = sigma_0 * sqrt(1 / sum(w_i) + mean_xw^2 / S_xx,w)
+    // where sigma_0 = sqrt(SS_res,w / (n - 2)) is the unit-weight residual SE.
+    // This is exact for OLS and WLS, scale-invariant in weights, and guarantees
+    // adding high-concentration standards never artificially inflates LOD/LOQ.
     let dof = (xs.len() - 2) as f64;
-    let mean_w = sum_w / (xs.len() as f64);
-    let sigma = (ss_res_w / (dof * mean_w)).sqrt();
+    let sigma0_sq = ss_res_w / dof;
+    let var_b0 = sigma0_sq * (1.0 / sum_w + (mean_xw * mean_xw) / sxx_w);
+    let sigma = var_b0.max(0.0).sqrt();
     let lod = 3.3 * sigma / slope;
     let loq = 10.0 * sigma / slope;
 

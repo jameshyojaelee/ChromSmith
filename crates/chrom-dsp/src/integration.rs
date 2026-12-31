@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 use serde::{Deserialize, Serialize};
 
 use crate::error::ChromDspError;
@@ -217,6 +219,23 @@ pub fn compute_baseline(
                     }
                 }
                 if neg_residuals.len() < 2 {
+                    // Guard against degenerate variance when fewer than 2 negative residuals exist
+                    let fallback_std = neg_residuals
+                        .first()
+                        .map(|d| d.abs().max(1e-12))
+                        .unwrap_or(1e-12);
+                    let mut w_new = vec![0.0_f64; n];
+                    for i in 0..n {
+                        if void_mask.is_some_and(|m| m[i]) {
+                            w_new[i] = 0.0;
+                        } else if y[i] - z[i] <= 0.0 {
+                            w_new[i] = 1.0;
+                        } else {
+                            let arg = (2.0 * (y[i] - z[i]) / fallback_std).clamp(-60.0, 60.0);
+                            w_new[i] = 1.0 / (1.0 + arg.exp());
+                        }
+                    }
+                    z = solve_whittaker_d2(y, &w_new, lambda);
                     break;
                 }
                 let mean_neg = neg_residuals.iter().sum::<f64>() / neg_residuals.len() as f64;
@@ -290,40 +309,28 @@ pub fn compute_baseline(
         }
         BaselineMethod::RollingBall { window_points } => {
             let half = window_points.max(3) / 2;
-            // Morphological erosion (sliding min)
-            let mut eroded = vec![0.0_f64; n];
-            for (i, slot) in eroded.iter_mut().enumerate() {
-                let lo = i.saturating_sub(half);
-                let hi = (i + half).min(n - 1);
-                let mut mn = f64::INFINITY;
-                for &v in &y[lo..=hi] {
-                    if v < mn {
-                        mn = v;
-                    }
-                }
-                *slot = mn;
-            }
-            // Morphological dilation (sliding max)
-            let mut opened = vec![0.0_f64; n];
-            for (i, slot) in opened.iter_mut().enumerate() {
-                let lo = i.saturating_sub(half);
-                let hi = (i + half).min(n - 1);
-                let mut mx = f64::NEG_INFINITY;
-                for &v in &eroded[lo..=hi] {
-                    if v > mx {
-                        mx = v;
-                    }
-                }
-                *slot = mx;
-            }
-            // Gentle boxcar smoothing
+            // Respect void_mask by linearly bridging across masked indices before morphology
+            let work: Vec<f64> = if let Some(mask) = void_mask {
+                bridge_masked_signal(y, mask)
+            } else {
+                y.to_vec()
+            };
+            // O(N) monotonic-deque morphological erosion (sliding min)
+            let eroded = sliding_extrema_deque(&work, half, false);
+            // O(N) monotonic-deque morphological dilation (sliding max)
+            let opened = sliding_extrema_deque(&eroded, half, true);
+            // O(N) prefix-sum boxcar smoothing
             let smooth_half = (half / 2).max(1);
+            let mut prefix = Vec::with_capacity(n + 1);
+            prefix.push(0.0_f64);
+            for &v in &opened {
+                prefix.push(prefix[prefix.len() - 1] + v);
+            }
             let mut out = vec![0.0_f64; n];
             for (i, slot) in out.iter_mut().enumerate() {
                 let lo = i.saturating_sub(smooth_half);
                 let hi = (i + smooth_half).min(n - 1);
-                let sum: f64 = opened[lo..=hi].iter().sum();
-                *slot = sum / ((hi - lo + 1) as f64);
+                *slot = (prefix[hi + 1] - prefix[lo]) / ((hi - lo + 1) as f64);
             }
             Ok(out)
         }
@@ -807,12 +814,22 @@ pub fn detect_and_integrate_peaks(
         }
     }
 
-    // 1. Find candidate local maxima above `min_height`
+    // 1. Find candidate local maxima above `min_height`, centering flat-top saturated plateaus
     let mut raw_maxima = Vec::new();
-    for i in 1..n - 1 {
-        if y_net[i] >= config.min_height && y_net[i] >= y_net[i - 1] && y_net[i] > y_net[i + 1] {
-            raw_maxima.push(i);
+    let mut i = 1usize;
+    while i < n - 1 {
+        if y_net[i] >= config.min_height && y_net[i] > y_net[i - 1] {
+            let mut plateau_end = i;
+            while plateau_end + 1 < n - 1 && (y_net[plateau_end + 1] - y_net[i]).abs() <= 1e-15 {
+                plateau_end += 1;
+            }
+            if y_net[plateau_end] > y_net[plateau_end + 1] {
+                raw_maxima.push((i + plateau_end) / 2);
+                i = plateau_end + 1;
+                continue;
+            }
         }
+        i += 1;
     }
 
     // 2. Filter by prominence against flanking minima / baseline
@@ -1213,11 +1230,95 @@ fn compute_exponential_tangent_skim(
     (rider_area, parent_reclaimed, curve)
 }
 
+fn bridge_masked_signal(y: &[f64], mask: &[bool]) -> Vec<f64> {
+    let n = y.len();
+    let mut out = y.to_vec();
+    let mut i = 0usize;
+    while i < n {
+        if !mask[i] {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < n && mask[i] {
+            i += 1;
+        }
+        let end = i; // exclusive
+        let left_val = if start > 0 { Some(out[start - 1]) } else { None };
+        let right_val = if end < n { Some(out[end]) } else { None };
+        match (left_val, right_val) {
+            (Some(lv), Some(rv)) => {
+                let span = (end - start + 1) as f64;
+                for (k, slot) in out[start..end].iter_mut().enumerate() {
+                    let frac = (k + 1) as f64 / span;
+                    *slot = lv + frac * (rv - lv);
+                }
+            }
+            (Some(lv), None) => out[start..end].fill(lv),
+            (None, Some(rv)) => out[start..end].fill(rv),
+            (None, None) => {}
+        }
+    }
+    out
+}
+
+/// Exact O(N) monotonic-deque sliding min (`is_max = false`) or sliding max (`is_max = true`)
+/// over centered window `[i.saturating_sub(half) ..= (i + half).min(n - 1)]`.
+fn sliding_extrema_deque(data: &[f64], half: usize, is_max: bool) -> Vec<f64> {
+    let n = data.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut dq: VecDeque<usize> = VecDeque::with_capacity(2 * half + 2);
+    let mut out = vec![0.0_f64; n];
+    let mut r = 0usize;
+
+    for (i, slot) in out.iter_mut().enumerate() {
+        let hi = (i + half).min(n - 1);
+        while r <= hi {
+            let v = data[r];
+            while let Some(&back) = dq.back() {
+                let pop = if is_max {
+                    data[back] <= v
+                } else {
+                    data[back] >= v
+                };
+                if pop {
+                    dq.pop_back();
+                } else {
+                    break;
+                }
+            }
+            dq.push_back(r);
+            r += 1;
+        }
+        let lo = i.saturating_sub(half);
+        while let Some(&front) = dq.front() {
+            if front < lo {
+                dq.pop_front();
+            } else {
+                break;
+            }
+        }
+        *slot = data[*dq.front().unwrap()];
+    }
+    out
+}
+
 fn walk_left_to_baseline(y: &[f64], apex: usize, limit: usize, eps: f64) -> usize {
     let mut i = apex;
     while i > limit && y[i] > eps {
-        if i > limit && y[i - 1] > y[i] && y[i] < 0.25 * y[apex] {
-            break;
+        if y[i] < 0.25 * y[apex] && i > limit {
+            // Require sustained rise over 2 consecutive steps (or boundary) to ignore 1-sample noise
+            let rise1 = y[i - 1] > y[i];
+            let sustained = if i >= limit + 2 {
+                rise1 && y[i - 2] > y[i - 1]
+            } else {
+                rise1
+            };
+            if sustained {
+                break;
+            }
         }
         i -= 1;
     }
@@ -1227,8 +1328,16 @@ fn walk_left_to_baseline(y: &[f64], apex: usize, limit: usize, eps: f64) -> usiz
 fn walk_right_to_baseline(y: &[f64], apex: usize, limit: usize, eps: f64) -> usize {
     let mut i = apex;
     while i < limit && y[i] > eps {
-        if i < limit && y[i + 1] > y[i] && y[i] < 0.25 * y[apex] {
-            break;
+        if y[i] < 0.25 * y[apex] && i < limit {
+            let rise1 = y[i + 1] > y[i];
+            let sustained = if i + 2 <= limit {
+                rise1 && y[i + 2] > y[i + 1]
+            } else {
+                rise1
+            };
+            if sustained {
+                break;
+            }
         }
         i += 1;
     }

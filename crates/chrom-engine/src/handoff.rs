@@ -1,4 +1,6 @@
-use chrom_dsp::{PoolYieldResult, SecStressOverlayResult};
+use chrom_dsp::{
+    PoolYieldResult, SecStressOverlayResult, channel_volumes_ml, compute_pool_yield,
+};
 use chrom_model::{ChromRun, POSTURE_NOTICE, sha256_hex};
 use chrom_render::sanitize_svg_firewall;
 use serde::{Deserialize, Serialize};
@@ -172,15 +174,60 @@ pub fn export_pixelogy_gel_manifest(
         },
     ];
 
-    // Pooled fraction lanes: ug/lane = mean_concentration_mg_ml * load_volume_ul
+    // Per-fraction concentration: anchor a single continuous linear baseline across the full
+    // pool window [pool.uv_window_start_ml, pool.uv_window_end_ml] (so flank fractions are not
+    // distorted by adjacent peak apexes), then integrate each individual fraction!
     // (1 mg/mL = 1 ug/uL)
-    let est_ug = pool.mean_concentration_mg_ml * load_volume_ul;
+    let pool_est_ug = pool.mean_concentration_mg_ml * load_volume_ul;
+    let pool_baseline: Option<Vec<f64>> = run.uv_channel(280.0, 2.0).and_then(|uv280| {
+        let vols = channel_volumes_ml(run, uv280).ok()?;
+        let y_au = uv280.y_in_au();
+        let v0 = pool.uv_window_start_ml;
+        let v1 = pool.uv_window_end_ml;
+        let span = (v1 - v0).max(0.5);
+        let q10 = |a: f64, b: f64| -> Option<f64> {
+            let mut vals: Vec<f64> = vols
+                .iter()
+                .zip(y_au.iter())
+                .filter_map(|(&xv, &yv)| (xv >= a && xv <= b && yv.is_finite()).then_some(yv))
+                .collect();
+            if vals.is_empty() {
+                return None;
+            }
+            vals.sort_by(|u, v| u.total_cmp(v));
+            let idx = (((vals.len() - 1) as f64) * 0.10).round() as usize;
+            Some(vals[idx.min(vals.len() - 1)])
+        };
+        let b0 = q10(v0 - 0.5 * span, v0).unwrap_or(0.0);
+        let b1 = q10(v1, v1 + 0.5 * span).unwrap_or(b0);
+        let denom = (v1 - v0).max(1e-12);
+        Some(
+            vols.iter()
+                .map(|&v| {
+                    let t = ((v - v0) / denom).clamp(0.0, 1.0);
+                    b0 + t * (b1 - b0)
+                })
+                .collect(),
+        )
+    });
+
     for frac_id in &pool.pooled_fraction_ids {
+        let single_ids = [frac_id.clone()];
+        let frac_ug = compute_pool_yield(
+            run,
+            &single_ids,
+            run.delay_config.uv_to_fraction_ml,
+            pool_baseline.as_deref(),
+        )
+        .ok()
+        .filter(|r| r.mean_concentration_mg_ml.is_finite() && r.mean_concentration_mg_ml >= 0.0)
+        .map(|r| r.mean_concentration_mg_ml * load_volume_ul)
+        .unwrap_or(pool_est_ug);
         lanes.push(PixelogyGelLane {
             lane_index: lanes.len() + 1,
             lane_label: frac_id.clone(),
             role: "pooled_fraction".into(),
-            estimated_ug_per_lane: Some(est_ug),
+            estimated_ug_per_lane: Some(frac_ug),
             expected_apparent_kda: expected_kda,
         });
     }
@@ -245,10 +292,12 @@ pub fn export_sigcurve_kinetics(
         rows.push(SigCurveKineticsRow {
             run_id: m.run_id.clone(),
             timepoint_label: m.timepoint_label.clone(),
+            // Never fabricate distinct biological replicate IDs (which would falsely imply
+            // independent biological replication); preserve explicit metadata or mark unassigned.
             biological_replicate_id: m
                 .biological_replicate_id
                 .clone()
-                .unwrap_or_else(|| format!("bio-rep-{}", idx + 1)),
+                .unwrap_or_else(|| "unassigned".to_string()),
             technical_injection_id: m
                 .technical_injection_id
                 .clone()

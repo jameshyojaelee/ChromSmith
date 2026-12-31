@@ -1699,8 +1699,9 @@ fn chrom_100_analytical_and_security_suite() {
             }
         }
         let mut magic = [0u8; 24];
-        magic[0] = 0x01;
-        magic[1] = 0xA1;
+        magic[0..18].copy_from_slice(&[
+            0x01, 0xA1, b'F', 0, b'i', 0, b'n', 0, b'n', 0, b'i', 0, b'g', 0, b'a', 0, b'n', 0,
+        ]);
         let err_magic = ClosedVendorBridge::reject_if_closed_vendor(Path::new("mystery.bin"), Some(&magic))
             .unwrap_err();
         check(matches!(err_magic, ChromIoError::ClosedVendorFormat { .. }), "magic detection failed")?;

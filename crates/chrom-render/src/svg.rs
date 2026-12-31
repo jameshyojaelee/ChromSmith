@@ -21,12 +21,12 @@ pub struct OsiPanelSvg {
 }
 
 const OKABE_ITO: &[&str] = &[
-    "##1F4E79", // deep navy
-    "##2E8B8B", // slate teal
-    "##D97706", // amber
-    "##9333EA", // purple
-    "##059669", // emerald
-    "##DC2626", // crimson
+    "#1F4E79", // deep navy
+    "#2E8B8B", // slate teal
+    "#D97706", // amber
+    "#9333EA", // purple
+    "#059669", // emerald
+    "#DC2626", // crimson
 ];
 
 /// Render a publication-grade **Protein Purification Figure-1A** SVG:
@@ -480,7 +480,7 @@ pub fn render_chiral_butterfly(
     );
 
     // Metrics callout pill
-    let cert_color = if chiral.certified { "##059669" } else { "##DC2626" };
+    let cert_color = if chiral.certified { "#059669" } else { "#DC2626" };
     let cert_label = if chiral.certified {
         "CERTIFIED (Racemate Verified)"
     } else {
@@ -678,9 +678,9 @@ pub fn render_sec_stress_overlay(
             esc(&rm.timepoint_label)
         );
         let rec_fill = if rm.insoluble_frit_loss_flag {
-            "##DC2626"
+            "#DC2626"
         } else {
-            "##0F172A"
+            "#0F172A"
         };
         let flag_suffix = if rm.insoluble_frit_loss_flag { "!" } else { "" };
         let _ = writeln!(
@@ -722,6 +722,7 @@ pub fn export_osi_panel_svg(
     })
 }
 
+/// Min-max bucket decimation preserving every narrow peak apex and valley within `max_pts`.
 fn build_polyline_points<Fx, Fy>(
     x: &[f64],
     y: &[f64],
@@ -734,16 +735,60 @@ where
     Fy: Fn(f64) -> f64,
 {
     let n = x.len().min(y.len());
-    let stride = (n / max_pts.max(2)).max(1);
-    let mut out = String::with_capacity(n.min(max_pts) * 14);
-    let mut i = 0usize;
-    while i < n {
-        let _ = write!(&mut out, "{:.2},{:.2} ", sx(x[i]), sy(y[i]));
-        i += stride;
+    if n == 0 {
+        return String::new();
     }
-    if n > 0 && !(n - 1).is_multiple_of(stride) {
-        let _ = write!(&mut out, "{:.2},{:.2}", sx(x[n - 1]), sy(y[n - 1]));
+    let cap = max_pts.max(4);
+    let mut out = String::with_capacity(n.min(cap) * 14);
+    if n <= cap {
+        for i in 0..n {
+            let _ = write!(&mut out, "{:.2},{:.2} ", sx(x[i]), sy(y[i]));
+        }
+        return out.trim().to_string();
     }
+
+    // Min-max bucket decimation: divide interior into buckets emitting (min, max) in x-order
+    let buckets = (cap / 2).max(2);
+    let _ = write!(&mut out, "{:.2},{:.2} ", sx(x[0]), sy(y[0]));
+    for b in 0..buckets {
+        let start = 1 + (b * (n - 2)) / buckets;
+        let end = 1 + ((b + 1) * (n - 2)) / buckets;
+        if start >= end {
+            continue;
+        }
+        let mut min_i = start;
+        let mut max_i = start;
+        for i in (start + 1)..end {
+            if y[i] < y[min_i] {
+                min_i = i;
+            }
+            if y[i] > y[max_i] {
+                max_i = i;
+            }
+        }
+        if min_i == max_i {
+            let _ = write!(&mut out, "{:.2},{:.2} ", sx(x[min_i]), sy(y[min_i]));
+        } else if min_i < max_i {
+            let _ = write!(
+                &mut out,
+                "{:.2},{:.2} {:.2},{:.2} ",
+                sx(x[min_i]),
+                sy(y[min_i]),
+                sx(x[max_i]),
+                sy(y[max_i])
+            );
+        } else {
+            let _ = write!(
+                &mut out,
+                "{:.2},{:.2} {:.2},{:.2} ",
+                sx(x[max_i]),
+                sy(y[max_i]),
+                sx(x[min_i]),
+                sy(y[min_i])
+            );
+        }
+    }
+    let _ = write!(&mut out, "{:.2},{:.2}", sx(x[n - 1]), sy(y[n - 1]));
     out.trim().to_string()
 }
 

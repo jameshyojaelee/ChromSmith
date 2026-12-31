@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use chrom_dsp::{
     A260A280Result, CalibrationLevel, CalibrationResult, CalibrationWeighting, ChiralEeResult,
     IntegrationSummary, MethodConvention, PdaHomogeneityResult, PoolYieldResult, SecMwEstimate,
-    SecOverlayConfig, SecStressOverlayResult, ShiftedFraction, analyze_chiral_ee,
+    SecOverlayConfig, SecStandardPoint, SecStressOverlayResult, ShiftedFraction, analyze_chiral_ee,
     analyze_pda_homogeneity, analyze_sec_stress_overlay, apply_injection_zero_and_delay,
     compute_a260_a280_ratio, compute_pool_yield, estimate_apparent_sec_mw, fit_calibration_curve,
 };
@@ -93,6 +93,8 @@ pub struct WlsCalibrationRequest {
 pub struct RenderSvgRequest {
     pub kind: Option<String>,
     pub auto_tangent_skim: Option<bool>,
+    #[serde(default)]
+    pub sec_config: Option<SecOverlayConfig>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -101,6 +103,8 @@ pub struct ExportHandoffRequest {
     pub target: String,
     pub load_volume_ul: Option<f64>,
     pub figure_kind: Option<String>,
+    #[serde(default)]
+    pub sec_config: Option<SecOverlayConfig>,
 }
 
 fn build_snapshot(session: &ChromSession) -> Result<DesktopSnapshotDto, String> {
@@ -175,6 +179,17 @@ pub fn chrom_open_file(
             .parse_file(&pb, &targets, &limits)
             .map_err(|e| e.to_string())?
     } else {
+        // Security OOM guard: check file metadata size BEFORE loading into RAM
+        let file_len = fs::metadata(&pb)
+            .map_err(|e| format!("failed inspecting {}: {e}", pb.display()))?
+            .len();
+        if file_len > limits.max_file_bytes as u64 {
+            return Err(format!(
+                "file {} size ({file_len} bytes) exceeds maximum allowed limit ({} bytes)",
+                pb.display(),
+                limits.max_file_bytes
+            ));
+        }
         let bytes = fs::read(&pb).map_err(|e| format!("failed reading {}: {e}", pb.display()))?;
         ClosedVendorBridge::reject_if_closed_vendor(&pb, Some(&bytes))
             .map_err(|e| e.to_string())?;
@@ -320,6 +335,7 @@ pub fn chrom_compute_pool_yield(
     state: State<'_, DesktopState>,
     override_fraction_ids: Option<Vec<String>>,
     override_delay_ml: Option<f64>,
+    sec_standards: Option<Vec<SecStandardPoint>>,
 ) -> Result<PoolYieldReportDto, String> {
     let run = state.session.active_run().map_err(|e| e.to_string())?;
     let snap = state.session.snapshot().map_err(|e| e.to_string())?;
@@ -339,13 +355,27 @@ pub fn chrom_compute_pool_yield(
     )
     .ok();
 
+    // Only apply built-in demo SEC calibration standards when the active run is actually the
+    // built-in purification demo; never silently inject demo standards onto user-imported runs!
+    let effective_stds = match sec_standards {
+        Some(s) if !s.is_empty() => Some(s),
+        _ => {
+            let demo = demo_his_sec_protein_purification();
+            if run.id == demo.run.id && run.raw_sha256 == demo.run.raw_sha256 {
+                Some(demo.sec_standards)
+            } else {
+                None
+            }
+        }
+    };
+
     let mid_vol = 0.5 * (pool_yield.uv_window_start_ml + pool_yield.uv_window_end_ml);
-    let sec_mw = if let (Some(v0), Some(vt)) = (
+    let sec_mw = if let (Some(v0), Some(vt), Some(stds)) = (
         run.column.void_volume_ml,
         run.column.total_included_volume_ml,
+        effective_stds.as_deref(),
     ) {
-        let stds = demo_his_sec_protein_purification().sec_standards;
-        estimate_apparent_sec_mw(mid_vol, v0, vt, &stds).ok()
+        estimate_apparent_sec_mw(mid_vol, v0, vt, stds).ok()
     } else {
         None
     };
@@ -396,6 +426,25 @@ pub fn chrom_analyze_chiral_ee(
     analyze_chiral_ee(&sample, racemate.as_ref(), conv, skim).map_err(|e| e.to_string())
 }
 
+fn resolve_sec_overlay_config(
+    sample_runs: &[ChromRun],
+    user_config: Option<SecOverlayConfig>,
+) -> Result<SecOverlayConfig, String> {
+    if let Some(cfg) = user_config {
+        return Ok(cfg);
+    }
+    let demo = demo_igg_sec_6run_stress();
+    let is_demo = !sample_runs.is_empty()
+        && sample_runs
+            .iter()
+            .all(|r| demo.runs.iter().any(|dr| dr.id == r.id && dr.raw_sha256 == r.raw_sha256));
+    if is_demo {
+        Ok(demo.config)
+    } else {
+        Err("SEC overlay windows (SecOverlayConfig: hmw_window, monomer_window, lmw_window) must be supplied explicitly for user-imported runs.".into())
+    }
+}
+
 #[tauri::command]
 pub fn chrom_analyze_sec_overlay(
     state: State<'_, DesktopState>,
@@ -413,7 +462,7 @@ pub fn chrom_analyze_sec_overlay(
     if sample_runs.is_empty() {
         return Err("no biologics SEC runs loaded; load the 6-Run IgG SEC Stress demo first".into());
     }
-    let cfg = config.unwrap_or_else(|| demo_igg_sec_6run_stress().config);
+    let cfg = resolve_sec_overlay_config(&sample_runs, config)?;
     analyze_sec_stress_overlay(&sample_runs, blank, &cfg).map_err(|e| e.to_string())
 }
 
@@ -479,7 +528,8 @@ pub fn chrom_render_svg(
                 .filter(|r| r.modality == Modality::BiologicsSec && !r.sample.is_blank)
                 .cloned()
                 .collect();
-            let cfg = demo_igg_sec_6run_stress().config;
+            let user_cfg = request.as_ref().and_then(|r| r.sec_config.clone());
+            let cfg = resolve_sec_overlay_config(&samples, user_cfg)?;
             let res = analyze_sec_stress_overlay(&samples, blank, &cfg)
                 .map_err(|e| e.to_string())?;
             render_sec_stress_overlay(&samples, &res, false).map_err(|e| e.to_string())
@@ -549,7 +599,7 @@ pub fn chrom_export_handoff(
                 .filter(|r| r.modality == Modality::BiologicsSec && !r.sample.is_blank)
                 .cloned()
                 .collect();
-            let cfg = demo_igg_sec_6run_stress().config;
+            let cfg = resolve_sec_overlay_config(&samples, request.sec_config)?;
             let overlay = analyze_sec_stress_overlay(&samples, blank, &cfg)
                 .map_err(|e| e.to_string())?;
             let bundle =
@@ -563,6 +613,7 @@ pub fn chrom_export_handoff(
                 Some(RenderSvgRequest {
                     kind: Some(fig_kind.to_string()),
                     auto_tangent_skim: Some(true),
+                    sec_config: request.sec_config,
                 }),
             )?;
             let run = state.session.active_run().map_err(|e| e.to_string())?;

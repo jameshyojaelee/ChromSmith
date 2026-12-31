@@ -1,4 +1,4 @@
-use chrom_model::ChromRun;
+use chrom_model::{AxisUnit, ChromChannel, ChromRun};
 use serde::{Deserialize, Serialize};
 
 use crate::error::ChromDspError;
@@ -97,13 +97,29 @@ pub struct SecStressOverlayResult {
     pub warnings: Vec<String>,
 }
 
+fn axis_in_minutes(ch: &ChromChannel) -> Vec<f64> {
+    match ch.x_unit {
+        AxisUnit::Seconds => ch.x.iter().map(|&s| s / 60.0).collect(),
+        AxisUnit::Minutes | AxisUnit::Milliliters | AxisUnit::ColumnVolumes => ch.x.clone(),
+    }
+}
+
+fn axis_units_compatible(a: AxisUnit, b: AxisUnit) -> bool {
+    a == b
+        || matches!(
+            (a, b),
+            (AxisUnit::Minutes, AxisUnit::Seconds) | (AxisUnit::Seconds, AxisUnit::Minutes)
+        )
+}
+
 /// Analyze chiral enantiomeric excess (`%ee`), enantiomeric ratio (`er`), and resolution (`Rs`)
 /// with automatic Exponential Tangent Skim on tailing riders and racemate certification guardrails.
 ///
 /// Guardrails:
-/// - `certified = true` requires a paired `racemate_run`, `|racemate_ee| <= 2.0%`, and `Rs >= 1.5`.
+/// - `certified = true` requires a paired `racemate_run`, `|racemate_ee| <= 2.0%`,
+///   sample peaks matched to both racemate enantiomer RTs within tolerance, and `Rs >= 1.5`.
 /// - Emits explicit warnings when racemate is missing, racemate asymmetry exceeds `2.0%` (`49:51`),
-///   or chromatographic resolution falls below `1.5`.
+///   sample peak RTs fail to match the paired racemate, or chromatographic resolution falls below `1.5`.
 pub fn analyze_chiral_ee(
     sample_run: &ChromRun,
     racemate_run: Option<&ChromRun>,
@@ -113,7 +129,7 @@ pub fn analyze_chiral_ee(
     let sample_ch = sample_run
         .primary_signal_channel()
         .ok_or_else(|| ChromDspError::MissingChannel("chiral sample signal".into()))?;
-    let sx = &sample_ch.x;
+    let sx = axis_in_minutes(sample_ch);
     let sy_raw = sample_ch.y_in_au();
     let base = compute_baseline(&sy_raw, BaselineMethod::default(), None)?;
     let sy_net: Vec<f64> = sy_raw.iter().zip(base.iter()).map(|(&y, &b)| (y - b).max(0.0)).collect();
@@ -127,7 +143,7 @@ pub fn analyze_chiral_ee(
         convention,
     };
 
-    let summary = detect_and_integrate_peaks(sx, &sy_net, &det_cfg)?;
+    let summary = detect_and_integrate_peaks(&sx, &sy_net, &det_cfg)?;
     if summary.peaks.len() < 2 {
         return Err(ChromDspError::InsufficientPoints(format!(
             "chiral %ee requires 2 resolved or partially resolved enantiomer peaks, found {}",
@@ -135,13 +151,143 @@ pub fn analyze_chiral_ee(
         )));
     }
 
-    // Select the two largest peaks (or pair matched to racemate)
-    let mut ranked: Vec<&IntegratedPeak> = summary.peaks.iter().collect();
-    ranked.sort_by(|a, b| b.area.total_cmp(&a.area));
-    let (p1, p2) = if ranked[0].retention_x <= ranked[1].retention_x {
-        (ranked[0], ranked[1])
+    let mut warnings = summary.warnings.clone();
+    let mut racemate_ee_percent = None;
+    let mut racemate_resolution_rs = None;
+    let mut racemate_ok = false;
+    let mut racemate_rts: Option<(f64, f64)> = None;
+
+    if let Some(rac_run) = racemate_run {
+        let rac_ch = rac_run
+            .primary_signal_channel()
+            .ok_or_else(|| ChromDspError::MissingChannel("racemate signal".into()))?;
+        if !axis_units_compatible(sample_ch.x_unit, rac_ch.x_unit) {
+            return Err(ChromDspError::InvalidInput(format!(
+                "chiral sample axis unit ({:?}) incompatible with racemate axis unit ({:?})",
+                sample_ch.x_unit, rac_ch.x_unit
+            )));
+        }
+        let rx = axis_in_minutes(rac_ch);
+        let ry_raw = rac_ch.y_in_au();
+        let rbase = compute_baseline(&ry_raw, BaselineMethod::default(), None)?;
+        let ry_net: Vec<f64> = ry_raw
+            .iter()
+            .zip(rbase.iter())
+            .map(|(&y, &b)| (y - b).max(0.0))
+            .collect();
+        let rmax = ry_net.iter().copied().fold(0.0_f64, f64::max);
+        let rac_cfg = PeakDetectionConfig {
+            min_height: (rmax * 0.05).max(1e-5),
+            min_prominence: (rmax * 0.02).max(1e-5),
+            min_width_pts: 3,
+            auto_tangent_skim: false,
+            convention,
+        };
+        let rac_sum = detect_and_integrate_peaks(&rx, &ry_net, &rac_cfg)?;
+        if rac_sum.peaks.len() < 2 {
+            warnings.push(
+                "Paired racemate reference did not resolve 2 enantiomer peaks; certification denied."
+                    .into(),
+            );
+        } else {
+            let mut rr: Vec<&IntegratedPeak> = rac_sum.peaks.iter().collect();
+            rr.sort_by(|a, b| b.area.total_cmp(&a.area));
+            let (rp1, rp2) = if rr[0].retention_x <= rr[1].retention_x {
+                (rr[0], rr[1])
+            } else {
+                (rr[1], rr[0])
+            };
+            racemate_rts = Some((rp1.retention_x, rp2.retention_x));
+            let rtot = rp1.area + rp2.area;
+            let r_ee = if rtot > 1e-15 {
+                100.0 * (rp1.area - rp2.area).abs() / rtot
+            } else {
+                100.0
+            };
+            let r_rs = match convention {
+                MethodConvention::Usp621Harmonized | MethodConvention::FoleyDorseyEmg => {
+                    1.18 * (rp2.retention_x - rp1.retention_x).abs()
+                        / (rp1.width_half_height + rp2.width_half_height).max(1e-12)
+                }
+                MethodConvention::UspLegacyTangent => {
+                    2.0 * (rp2.retention_x - rp1.retention_x).abs()
+                        / (rp1.width_tangent_base + rp2.width_tangent_base).max(1e-12)
+                }
+            };
+            racemate_ee_percent = Some(r_ee);
+            racemate_resolution_rs = Some(r_rs);
+
+            if r_ee > 2.0 {
+                warnings.push(format!(
+                    "Racemate asymmetry QC failure: paired racemate shows {r_ee:.2}% ee (> 2.0% / 49:51 tolerance); inspect detector linearity or co-eluting impurity."
+                ));
+            } else {
+                racemate_ok = true;
+            }
+        }
     } else {
-        (ranked[1], ranked[0])
+        warnings.push(
+            "Unverified chiral %ee: no paired racemate reference trace supplied (certified = false)."
+                .into(),
+        );
+    }
+
+    // Select the enantiomer peak pair: when a paired racemate is supplied, match sample peaks
+    // to the two racemate enantiomer RTs within max(0.25 min, 5% of RT); refuse certification
+    // with an explicit warning if sample peaks do not match racemate RTs.
+    let (p1, p2) = if let Some((rt_r1, rt_r2)) = racemate_rts {
+        let tol1 = (0.25_f64).max(0.05 * rt_r1.abs());
+        let tol2 = (0.25_f64).max(0.05 * rt_r2.abs());
+        let match1 = summary
+            .peaks
+            .iter()
+            .enumerate()
+            .filter(|(_, pk)| (pk.retention_x - rt_r1).abs() <= tol1)
+            .min_by(|(_, a), (_, b)| {
+                (a.retention_x - rt_r1)
+                    .abs()
+                    .total_cmp(&(b.retention_x - rt_r1).abs())
+            });
+        let match2 = summary
+            .peaks
+            .iter()
+            .enumerate()
+            .filter(|(idx, pk)| {
+                Some(*idx) != match1.map(|(i, _)| i) && (pk.retention_x - rt_r2).abs() <= tol2
+            })
+            .min_by(|(_, a), (_, b)| {
+                (a.retention_x - rt_r2)
+                    .abs()
+                    .total_cmp(&(b.retention_x - rt_r2).abs())
+            });
+
+        if let (Some((_, m1)), Some((_, m2))) = (match1, match2) {
+            if m1.retention_x <= m2.retention_x {
+                (m1, m2)
+            } else {
+                (m2, m1)
+            }
+        } else {
+            racemate_ok = false;
+            warnings.push(format!(
+                "Racemate RT mismatch: sample peaks do not match paired racemate enantiomer RTs ({rt_r1:.2} min, {rt_r2:.2} min within +/-max(0.25 min, 5%)); certification denied."
+            ));
+            let mut ranked: Vec<&IntegratedPeak> = summary.peaks.iter().collect();
+            ranked.sort_by(|a, b| b.area.total_cmp(&a.area));
+            if ranked[0].retention_x <= ranked[1].retention_x {
+                (ranked[0], ranked[1])
+            } else {
+                (ranked[1], ranked[0])
+            }
+        }
+    } else {
+        let mut ranked: Vec<&IntegratedPeak> = summary.peaks.iter().collect();
+        ranked.sort_by(|a, b| b.area.total_cmp(&a.area));
+        if ranked[0].retention_x <= ranked[1].retention_x {
+            (ranked[0], ranked[1])
+        } else {
+            (ranked[1], ranked[0])
+        }
     };
 
     let (major, minor) = if p1.area >= p2.area { (p1, p2) } else { (p2, p1) };
@@ -159,7 +305,7 @@ pub fn analyze_chiral_ee(
         auto_tangent_skim: false,
         ..det_cfg
     };
-    let perp_summary = detect_and_integrate_peaks(sx, &sy_net, &perp_cfg)?;
+    let perp_summary = detect_and_integrate_peaks(&sx, &sy_net, &perp_cfg)?;
     let perp_drop_ee_percent = if perp_summary.peaks.len() >= 2 {
         let mut pr: Vec<&IntegratedPeak> = perp_summary.peaks.iter().collect();
         pr.sort_by(|a, b| b.area.total_cmp(&a.area));
@@ -203,75 +349,6 @@ pub fn analyze_chiral_ee(
     } else {
         SeparationMode::BaselineResolved
     };
-
-    let mut warnings = summary.warnings.clone();
-    let mut racemate_ee_percent = None;
-    let mut racemate_resolution_rs = None;
-    let mut racemate_ok = false;
-
-    if let Some(rac_run) = racemate_run {
-        let rac_ch = rac_run
-            .primary_signal_channel()
-            .ok_or_else(|| ChromDspError::MissingChannel("racemate signal".into()))?;
-        let ry_raw = rac_ch.y_in_au();
-        let rbase = compute_baseline(&ry_raw, BaselineMethod::default(), None)?;
-        let ry_net: Vec<f64> = ry_raw
-            .iter()
-            .zip(rbase.iter())
-            .map(|(&y, &b)| (y - b).max(0.0))
-            .collect();
-        let rmax = ry_net.iter().copied().fold(0.0_f64, f64::max);
-        let rac_cfg = PeakDetectionConfig {
-            min_height: (rmax * 0.05).max(1e-5),
-            min_prominence: (rmax * 0.02).max(1e-5),
-            min_width_pts: 3,
-            auto_tangent_skim: false,
-            convention,
-        };
-        let rac_sum = detect_and_integrate_peaks(&rac_ch.x, &ry_net, &rac_cfg)?;
-        if rac_sum.peaks.len() < 2 {
-            warnings.push("Paired racemate reference did not resolve 2 enantiomer peaks; certification denied.".into());
-        } else {
-            let mut rr: Vec<&IntegratedPeak> = rac_sum.peaks.iter().collect();
-            rr.sort_by(|a, b| b.area.total_cmp(&a.area));
-            let (rp1, rp2) = if rr[0].retention_x <= rr[1].retention_x {
-                (rr[0], rr[1])
-            } else {
-                (rr[1], rr[0])
-            };
-            let rtot = rp1.area + rp2.area;
-            let r_ee = if rtot > 1e-15 {
-                100.0 * (rp1.area - rp2.area).abs() / rtot
-            } else {
-                100.0
-            };
-            let r_rs = match convention {
-                MethodConvention::Usp621Harmonized | MethodConvention::FoleyDorseyEmg => {
-                    1.18 * (rp2.retention_x - rp1.retention_x).abs()
-                        / (rp1.width_half_height + rp2.width_half_height).max(1e-12)
-                }
-                MethodConvention::UspLegacyTangent => {
-                    2.0 * (rp2.retention_x - rp1.retention_x).abs()
-                        / (rp1.width_tangent_base + rp2.width_tangent_base).max(1e-12)
-                }
-            };
-            racemate_ee_percent = Some(r_ee);
-            racemate_resolution_rs = Some(r_rs);
-
-            if r_ee > 2.0 {
-                warnings.push(format!(
-                    "Racemate asymmetry QC failure: paired racemate shows {r_ee:.2}% ee (> 2.0% / 49:51 tolerance); inspect detector linearity or co-eluting impurity."
-                ));
-            } else {
-                racemate_ok = true;
-            }
-        }
-    } else {
-        warnings.push(
-            "Unverified chiral %ee: no paired racemate reference trace supplied (certified = false)."
-                .into(),
-        );
-    }
 
     if resolution_rs < 1.5 {
         warnings.push(format!(
@@ -321,7 +398,7 @@ pub fn analyze_sec_stress_overlay(
         let ch = br
             .primary_signal_channel()
             .ok_or_else(|| ChromDspError::MissingChannel("SEC formulation blank".into()))?;
-        Some((ch.x.as_slice(), ch.y_in_au()))
+        Some((ch.x_unit, axis_in_minutes(ch), ch.y_in_au()))
     } else {
         None
     };
@@ -335,12 +412,18 @@ pub fn analyze_sec_stress_overlay(
         let ch = run
             .primary_signal_channel()
             .ok_or_else(|| ChromDspError::MissingChannel(format!("SEC signal in '{}'", run.id)))?;
-        let x = &ch.x;
+        let x = axis_in_minutes(ch);
         let y_raw = ch.y_in_au();
 
-        // Optional formulation blank subtraction
-        let y_sub = if let Some((bx, ref by)) = blank_xy {
-            subtract_blank(x, &y_raw, bx, by)?
+        // Optional formulation blank subtraction (with strict axis-unit compatibility check)
+        let y_sub = if let Some((b_unit, ref bx, ref by)) = blank_xy {
+            if !axis_units_compatible(ch.x_unit, b_unit) {
+                return Err(ChromDspError::InvalidInput(format!(
+                    "SEC sample '{}' axis unit ({:?}) incompatible with blank axis unit ({:?})",
+                    run.id, ch.x_unit, b_unit
+                )));
+            }
+            subtract_blank(&x, &y_raw, bx, by)?
         } else {
             y_raw
         };
@@ -372,16 +455,17 @@ pub fn analyze_sec_stress_overlay(
             .collect();
 
         // Find monomer apex inside locked monomer window to report retention drift
-        let mono_apex = find_apex_in_window(x, &y_net, config.monomer_window.0, config.monomer_window.1);
+        let mono_apex =
+            find_apex_in_window(&x, &y_net, config.monomer_window.0, config.monomer_window.1);
         if idx == 0 {
             t0_monomer_apex = mono_apex;
         }
         let retention_shift_min = mono_apex - t0_monomer_apex;
 
-        let hmw_area = integrate_window(x, &y_net, config.hmw_window.0, config.hmw_window.1);
+        let hmw_area = integrate_window(&x, &y_net, config.hmw_window.0, config.hmw_window.1);
         let monomer_area =
-            integrate_window(x, &y_net, config.monomer_window.0, config.monomer_window.1);
-        let lmw_area = integrate_window(x, &y_net, config.lmw_window.0, config.lmw_window.1);
+            integrate_window(&x, &y_net, config.monomer_window.0, config.monomer_window.1);
+        let lmw_area = integrate_window(&x, &y_net, config.lmw_window.0, config.lmw_window.1);
         let total_area = hmw_area + monomer_area + lmw_area;
 
         if idx == 0 {

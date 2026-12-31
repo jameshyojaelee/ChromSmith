@@ -148,6 +148,15 @@ impl ChromArchive {
                 self.manifest.raw_sha256, self.run.raw_sha256
             )));
         }
+        let run_json = serde_json::to_vec(&self.run)
+            .map_err(|e| ChromModelError::ArchiveFormat(format!("serialize run for verify: {e}")))?;
+        let computed_payload_sha = sha256_hex(&run_json);
+        if computed_payload_sha != self.manifest.payload_sha256 {
+            return Err(ChromModelError::IntegrityError(format!(
+                "manifest payload_sha256 mismatch: expected {}, computed {computed_payload_sha}",
+                self.manifest.payload_sha256
+            )));
+        }
         self.run.validate_finite()?;
         Ok(())
     }

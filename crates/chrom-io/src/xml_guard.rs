@@ -116,6 +116,11 @@ pub fn parse_xml_guarded(xml: &str, max_depth: usize) -> Result<XmlNode, ChromIo
             if let Some(parent) = stack.last_mut() {
                 parent.children.push(node);
             } else {
+                if root.is_some() {
+                    return Err(ChromIoError::InvalidXml(
+                        "XML document contains multiple root elements".into(),
+                    ));
+                }
                 root = Some(node);
             }
             pos += 2 + end + 1;
@@ -149,9 +154,19 @@ pub fn parse_xml_guarded(xml: &str, max_depth: usize) -> Result<XmlNode, ChromIo
             if let Some(parent) = stack.last_mut() {
                 parent.children.push(node);
             } else {
+                if root.is_some() {
+                    return Err(ChromIoError::InvalidXml(
+                        "XML document contains multiple root elements".into(),
+                    ));
+                }
                 root = Some(node);
             }
         } else {
+            if stack.is_empty() && root.is_some() {
+                return Err(ChromIoError::InvalidXml(
+                    "XML document contains multiple root elements".into(),
+                ));
+            }
             if stack.len() + 1 > max_depth {
                 return Err(ChromIoError::XmlDepthExceeded { max_depth });
             }
@@ -252,9 +267,39 @@ fn unescape_xml(s: &str) -> String {
     if !s.contains('&') {
         return s.to_string();
     }
-    s.replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp + 1..];
+        if let Some(semi) = after.find(';') {
+            let entity = &after[..semi];
+            let decoded = match entity {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                _ if entity.starts_with('#') => {
+                    let num_str = &entity[1..];
+                    let code = if let Some(hex) = num_str.strip_prefix(['x', 'X']) {
+                        u32::from_str_radix(hex, 16).ok()
+                    } else {
+                        num_str.parse::<u32>().ok()
+                    };
+                    code.and_then(|c| if c == 0 { None } else { char::from_u32(c) })
+                }
+                _ => None,
+            };
+            if let Some(ch) = decoded {
+                out.push(ch);
+                rest = &after[semi + 1..];
+                continue;
+            }
+        }
+        out.push('&');
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
