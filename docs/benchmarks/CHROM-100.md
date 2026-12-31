@@ -106,7 +106,7 @@
 | C080 | 8 | PASS | 1 | Calibration rejects <3 levels or non-positive concentrations | rejected <3 levels and conc=0 cleanly |
 | C081 | 9 | PASS | 40 | AndiChromCdf NetCDF-3 CDF-1 (classic 32-bit) round-trip | CDF-1 parsed 1312 bytes, 200 pts, 1 peak |
 | C082 | 9 | PASS | 25 | AndiChromCdf NetCDF-3 CDF-2 (64-bit offset) round-trip | CDF-2 (64-bit) parsed 1336 bytes cleanly |
-| C083 | 9 | PASS | 256 | NativeWave1MzmlAdapter parses zlib 64-bit & raw 32-bit mzML | parsed zlib-64bit TIC & raw-32bit EIC from mzML |
+| C083 | 9 | PASS | 256 | OsiIndexedMzmlAdapter parses zlib 64-bit & raw 32-bit mzML | parsed zlib-64bit TIC & raw-32bit EIC from mzML |
 | C084 | 9 | PASS | 11793 | MinMaxPyramid lossless spike preservation over 200k points | 200k pts -> 784 viewport pts, exact max=9.99 & min=-0.42 preserved |
 | C085 | 9 | PASS | 12391 | Semantic osi.panel.svg/1 layers + firewall pass for all 3 figure types | all 3 semantic SVGs (48181, 28454, 59499 bytes) passed firewall |
 | C086 | 9 | PASS | 9701 | Deterministic pure-Rust Vector PDF 1.4 structural validity | 3 valid Vector PDF 1.4 documents (14929, 27876, 70880 bytes) |

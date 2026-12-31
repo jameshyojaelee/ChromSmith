@@ -14,7 +14,7 @@ use crate::error::ChromEngineError;
 use crate::handoff::{PStashConstructImport, import_pstash_construct};
 use crate::pyramid::{MinMaxPyramid, ViewportSample};
 
-/// Serializable snapshot of mutable UI/session state for undo/redo and Wave 2 UI sync.
+/// Serializable snapshot of mutable UI/session state for undo/redo and Desktop/CLI UI sync.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionSnapshot {
     pub active_run_id: Option<String>,

@@ -25,7 +25,7 @@ use chrom_io::legacy_res::inject_cfb_fat_cycle;
 use chrom_io::xml_guard::parse_xml_guarded;
 use chrom_io::{
     AndiChromCdf, ChromIoError, ClosedVendorBridge, IoLimits, LegacyResCompound, MzmlAdapter,
-    NativeWave1MzmlAdapter, PurificationZipArchive, SyntheticAndiCdfSpec, SyntheticLegacyCurve,
+    OsiIndexedMzmlAdapter, PurificationZipArchive, SyntheticAndiCdfSpec, SyntheticLegacyCurve,
     SyntheticLegacyResSpec, SyntheticMzmlChrom, SyntheticZipCurve, SyntheticZipEncoding,
     SyntheticZipPurificationSpec, build_synthetic_legacy_res, build_synthetic_mzml,
     build_synthetic_purification_zip, parse_allotrope_asm, parse_tabular_chromatogram,
@@ -1380,7 +1380,7 @@ fn chrom_100_analytical_and_security_suite() {
         Ok(format!("CDF-2 (64-bit) parsed {} bytes cleanly", bytes.len()))
     });
 
-    run_case(&mut records, "C083", 9, "NativeWave1MzmlAdapter parses zlib 64-bit & raw 32-bit mzML", || {
+    run_case(&mut records, "C083", 9, "OsiIndexedMzmlAdapter parses zlib 64-bit & raw 32-bit mzML", || {
         let mzml_bytes = build_synthetic_mzml(
             "lcms-01",
             &[
@@ -1403,7 +1403,7 @@ fn chrom_100_analytical_and_security_suite() {
             ],
         )
         .map_err(|e| e.to_string())?;
-        let run = NativeWave1MzmlAdapter
+        let run = OsiIndexedMzmlAdapter
             .parse_mzml(&mzml_bytes, &limits)
             .map_err(|e| e.to_string())?;
         check(run.channels.len() == 2 && run.modality == Modality::LcMs, "mzML channels mismatch")?;

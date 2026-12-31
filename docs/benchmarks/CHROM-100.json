@@ -821,7 +821,7 @@
       "id": "C083",
       "category": 9,
       "category_name": "ANDI-Chrom .cdf, Min-Max Pyramid, Vector SVG/PDF & OSI Handoffs",
-      "name": "NativeWave1MzmlAdapter parses zlib 64-bit & raw 32-bit mzML",
+      "name": "OsiIndexedMzmlAdapter parses zlib 64-bit & raw 32-bit mzML",
       "passed": true,
       "latency_us": 256,
       "detail": "parsed zlib-64bit TIC & raw-32bit EIC from mzML"

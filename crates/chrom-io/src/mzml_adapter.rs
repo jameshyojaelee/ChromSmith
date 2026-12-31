@@ -31,19 +31,9 @@ pub trait MzmlAdapter {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct OsiIndexedMzmlAdapter;
 
-/// Backward-compatible alias type delegating directly to [`OsiIndexedMzmlAdapter`].
-#[derive(Debug, Default, Clone, Copy)]
-pub struct NativeWave1MzmlAdapter;
-
 impl MzmlAdapter for OsiIndexedMzmlAdapter {
     fn parse_mzml(&self, bytes: &[u8], limits: &IoLimits) -> Result<ChromRun, ChromIoError> {
         self.parse_bytes_with_eics(bytes, &[], limits)
-    }
-}
-
-impl MzmlAdapter for NativeWave1MzmlAdapter {
-    fn parse_mzml(&self, bytes: &[u8], limits: &IoLimits) -> Result<ChromRun, ChromIoError> {
-        OsiIndexedMzmlAdapter.parse_mzml(bytes, limits)
     }
 }
 

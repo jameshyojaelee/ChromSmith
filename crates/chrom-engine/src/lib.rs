@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! High-level ChromSmith application engine ready for Wave 2 Desktop/CLI UI wiring:
+//! High-level ChromSmith application engine for Desktop and CLI UI wiring:
 //! - Thread-safe `ChromSession` with multi-run workspace, interactive delay volume,
 //!   pool selection, method convention switching, and undo/redo,
 //! - Power-of-2 lossless `MinMaxPyramid` for 120 Hz Canvas2D rendering of 10M+ point traces,
