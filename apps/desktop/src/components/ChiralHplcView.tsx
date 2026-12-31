@@ -17,6 +17,7 @@ import {
   loadDemo,
   setConvention,
 } from "../ipc/client";
+import { AnalyticalPeakView } from "./AnalyticalPeakView";
 
 interface ChiralHplcViewProps {
   snapshot: DesktopSnapshotDto;
@@ -48,6 +49,15 @@ export const ChiralHplcView: React.FC<ChiralHplcViewProps> = ({
   const convention = snapshot.snapshot.convention;
 
   const hasChiralRuns = snapshot.runs.some((r) => r.modality === "chiral_hplc");
+  const [subMode, setSubMode] = useState<"analytical" | "butterfly">(
+    hasChiralRuns ? "butterfly" : "analytical"
+  );
+
+  useEffect(() => {
+    if (snapshot.activeRun?.modality === "chiral_hplc") {
+      setSubMode("butterfly");
+    }
+  }, [snapshot.activeRun?.id, snapshot.activeRun?.modality]);
 
   useEffect(() => {
     if (!hasChiralRuns) {
@@ -150,25 +160,89 @@ export const ChiralHplcView: React.FC<ChiralHplcViewProps> = ({
     ];
   }, [result, autoTangentSkim]);
 
+  if (subMode === "analytical") {
+    return (
+      <>
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            marginBottom: 10,
+          }}
+        >
+          <div className="segmented-pills">
+            <button
+              type="button"
+              className="seg-pill is-active"
+              onClick={() => setSubMode("analytical")}
+            >
+              Interactive Peak &amp; Baseline Editor
+            </button>
+            <button
+              type="button"
+              className="seg-pill"
+              onClick={() => setSubMode("butterfly")}
+            >
+              Chiral Butterfly Mirror
+            </button>
+          </div>
+          {!hasChiralRuns && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void handleLoadChiralDemo()}
+            >
+              Load Chiral Rider Demo
+            </button>
+          )}
+        </div>
+        <AnalyticalPeakView
+          snapshot={snapshot}
+          onSnapshotUpdate={onSnapshotUpdate}
+          darkMode={darkMode}
+        />
+      </>
+    );
+  }
+
   if (!hasChiralRuns) {
     return (
-      <div className="card">
-        <div className="card-header">
-          <div className="card-title">Mode 2 — Chiral &amp; Analytical HPLC</div>
+      <>
+        <div className="segmented-pills" style={{ marginBottom: 10 }}>
           <button
             type="button"
-            className="btn btn-primary"
-            onClick={() => void handleLoadChiralDemo()}
+            className="seg-pill"
+            onClick={() => setSubMode("analytical")}
           >
-            Load Chiral Rider Butterfly Demo
+            Interactive Peak &amp; Baseline Editor
+          </button>
+          <button
+            type="button"
+            className="seg-pill is-active"
+            onClick={() => setSubMode("butterfly")}
+          >
+            Chiral Butterfly Mirror
           </button>
         </div>
-        <p style={{ color: "var(--ink-secondary)", margin: 0 }}>
-          Compare Exponential Tangent Skim vs. Perpendicular Drop on a paired racemate + 97.2% ee
-          tailing enantiomer rider across USP &lt;621&gt; Harmonized, USP Legacy, and Foley-Dorsey
-          EMG conventions.
-        </p>
-      </div>
+        <div className="card">
+          <div className="card-header">
+            <div className="card-title">Chiral Enantiomer Butterfly Mirror</div>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => void handleLoadChiralDemo()}
+            >
+              Load Chiral Rider Butterfly Demo
+            </button>
+          </div>
+          <p style={{ color: "var(--ink-secondary)", margin: 0 }}>
+            Compare Exponential Tangent Skim vs. Perpendicular Drop on a paired racemate + 97.2% ee
+            tailing enantiomer rider across USP &lt;621&gt; Harmonized, USP Legacy, and Foley-Dorsey
+            EMG conventions.
+          </p>
+        </div>
+      </>
     );
   }
 
@@ -176,6 +250,22 @@ export const ChiralHplcView: React.FC<ChiralHplcViewProps> = ({
 
   return (
     <>
+      <div className="segmented-pills" style={{ marginBottom: 10 }}>
+        <button
+          type="button"
+          className="seg-pill"
+          onClick={() => setSubMode("analytical")}
+        >
+          Interactive Peak &amp; Baseline Editor
+        </button>
+        <button
+          type="button"
+          className="seg-pill is-active"
+          onClick={() => setSubMode("butterfly")}
+        >
+          Chiral Butterfly Mirror
+        </button>
+      </div>
       <div className="card">
         <div className="card-header">
           <div>

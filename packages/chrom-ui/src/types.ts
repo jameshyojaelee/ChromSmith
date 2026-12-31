@@ -133,6 +133,7 @@ export interface SessionSnapshot {
   delay_volume_ml: number;
   selected_pool_fractions: string[];
   convention: MethodConvention;
+  integration_overrides?: Record<string, RunIntegrationOverrides>;
 }
 
 export interface RunSummaryDto {
@@ -243,6 +244,8 @@ export interface IntegratedPeak {
   resolution_vs_prev?: number | null;
   convention: MethodConvention;
   convention_badge: string;
+  label?: string | null;
+  manual_edited?: boolean;
 }
 
 export interface IntegrationSummary {
@@ -380,4 +383,277 @@ export interface AiStreamPayload {
   text?: string;
   full_text?: string;
   message?: string;
+}
+
+// ---------- Manual Peak & Baseline Editing ----------
+
+export type ManualPeakMode =
+  | "auto"
+  | "baseline_resolved"
+  | "perpendicular_drop"
+  | "exponential_tangent_skim"
+  | "manual_baseline";
+
+export interface ManualBaselineAnchor {
+  x: number;
+  y: number;
+}
+
+export interface ManualPeakSpec {
+  id: string;
+  label?: string | null;
+  start_x: number;
+  end_x: number;
+  start_y?: number | null;
+  end_y?: number | null;
+  mode: ManualPeakMode;
+}
+
+export interface RunIntegrationOverrides {
+  channel_id?: string | null;
+  baseline_anchors: ManualBaselineAnchor[];
+  peaks: ManualPeakSpec[];
+  baseline_lambda?: number | null;
+}
+
+export interface RunIntegrationReport {
+  run_id: string;
+  channel_id: string;
+  x: number[];
+  y_raw: number[];
+  baseline: number[];
+  summary: IntegrationSummary;
+  is_manual: boolean;
+  baseline_anchors: ManualBaselineAnchor[];
+  baseline_lambda?: number | null;
+}
+
+export type BaselineMethod =
+  | { method: "ar_pls"; lambda: number; max_iter: number; tol: number }
+  | { method: "as_ls"; lambda: number; p: number; max_iter: number }
+  | { method: "rolling_ball"; window_points: number };
+
+export interface EmgParams {
+  area: number;
+  mu: number;
+  sigma: number;
+  tau: number;
+}
+
+export interface EmgFit {
+  params: EmgParams;
+  r_squared: number;
+  rmse: number;
+  iterations: number;
+  converged: boolean;
+}
+
+export interface EditablePeakOverlay {
+  index: number;
+  label?: string | null;
+  retentionX: number;
+  startX: number;
+  endX: number;
+  areaPercent: number;
+  separationMode: SeparationMode;
+  manualEdited?: boolean;
+  skimCurve?: [number, number][];
+}
+
+export type CanvasEditTool =
+  | "pan"
+  | "edit_peaks"
+  | "add_peak"
+  | "split_peak"
+  | "baseline_anchors";
+
+// ---------- Sequence Batch Table & Processing Methods ----------
+
+export type InjectionRole =
+  | "blank"
+  | "calibrant"
+  | "qc"
+  | "unknown"
+  | "system_suitability";
+
+export interface TargetCompoundSpec {
+  name: string;
+  expected_rt_min: number;
+  rt_tolerance_min: number;
+  is_istd: boolean;
+  istd_name?: string | null;
+  concentration_unit: string;
+  channel_id?: string | null;
+}
+
+export interface ProcessingMethod {
+  format_version: string;
+  name: string;
+  description: string;
+  baseline_method: BaselineMethod;
+  convention: MethodConvention;
+  auto_tangent_skim: boolean;
+  calibration_weighting: CalibrationWeighting;
+  targets: TargetCompoundSpec[];
+  qc_acceptance_pct: number;
+  lloq_acceptance_pct: number;
+  max_carryover_pct_of_lloq: number;
+  min_resolution_rs?: number | null;
+  max_tailing_5pct?: number | null;
+  min_plates_n?: number | null;
+  posture_notice: string;
+}
+
+export interface SequenceInjectionRow {
+  run_id: string;
+  sample_name: string;
+  role: InjectionRole;
+  group_label?: string | null;
+  nominal_conc?: number | null;
+  nominal_conc_by_compound?: Record<string, number>;
+  dilution_factor: number;
+  is_lloq: boolean;
+  enabled: boolean;
+}
+
+export interface SequencePeakMeasurement {
+  compound_name: string;
+  found: boolean;
+  observed_rt_min?: number | null;
+  rt_shift_min?: number | null;
+  area?: number | null;
+  istd_area?: number | null;
+  response?: number | null;
+  raw_conc?: number | null;
+  dilution_corrected_conc?: number | null;
+  nominal_conc?: number | null;
+  accuracy_pct?: number | null;
+  relative_error_pct?: number | null;
+  plates_n?: number | null;
+  tailing_5pct?: number | null;
+  resolution_rs?: number | null;
+  carryover_pct_of_lloq?: number | null;
+  passed: boolean;
+  status_note: string;
+}
+
+export interface SequenceRowResult {
+  run_id: string;
+  sample_name: string;
+  role: InjectionRole;
+  group_label: string;
+  dilution_factor: number;
+  is_lloq: boolean;
+  enabled: boolean;
+  manual_override_applied: boolean;
+  measurements: SequencePeakMeasurement[];
+  row_passed: boolean;
+}
+
+export interface SequenceCompoundCalibration {
+  compound_name: string;
+  concentration_unit: string;
+  istd_name?: string | null;
+  lloq_nominal?: number | null;
+  lloq_mean_area?: number | null;
+  max_blank_carryover_pct_of_lloq?: number | null;
+  carryover_passed: boolean;
+  calibration?: CalibrationResult | null;
+  warnings: string[];
+}
+
+export interface SequenceGroupSummary {
+  group_label: string;
+  compound_name: string;
+  n: number;
+  mean_conc?: number | null;
+  sd_conc?: number | null;
+  rsd_pct?: number | null;
+  mean_accuracy_pct?: number | null;
+  passed_count: number;
+  failed_count: number;
+  group_passed: boolean;
+}
+
+export interface SequenceBatchReport {
+  method_name: string;
+  convention: MethodConvention;
+  convention_badge: string;
+  posture_notice: string;
+  calibrations: SequenceCompoundCalibration[];
+  rows: SequenceRowResult[];
+  group_summaries: SequenceGroupSummary[];
+  overall_passed: boolean;
+  warnings: string[];
+}
+
+export interface DefaultSequenceBundleDto {
+  method: ProcessingMethod;
+  rows: SequenceInjectionRow[];
+}
+
+// ---------- MS1/MS2 Spectrum Inspection & Adduct / Isotope Matching ----------
+
+export interface MsScanHeader {
+  index: number;
+  id: string;
+  ms_level: number;
+  retention_time_min: number;
+  polarity: string;
+  representation: string;
+  tic: number;
+  base_peak_mz?: number | null;
+  base_peak_intensity?: number | null;
+  precursor_mz?: number | null;
+  isolation_window_target_mz?: number | null;
+  collision_energy_ev?: number | null;
+}
+
+export interface MsSpectrumView {
+  header: MsScanHeader;
+  mz: number[];
+  intensities: number[];
+  total_peaks: number;
+  truncated: boolean;
+}
+
+export interface EsiAdductIon {
+  name: string;
+  polarity: string;
+  charge: number;
+  theoretical_mz: number;
+  formula: string;
+}
+
+export interface IsotopePeakMatch {
+  theoretical_mz: number;
+  theoretical_intensity: number;
+  observed_mz: number | null;
+  observed_intensity: number;
+  mass_error_ppm: number | null;
+  mass_error_mda: number | null;
+}
+
+export interface HrmsMatchReport {
+  tolerance_ppm: number;
+  monoisotopic_error_ppm: number | null;
+  mean_abs_error_ppm: number | null;
+  max_abs_error_ppm: number | null;
+  isotope_cosine: number;
+  matched_peaks: number;
+  total_peaks: number;
+  peak_matches: IsotopePeakMatch[];
+  passed: boolean;
+  summary: string;
+}
+
+export interface FormulaAdductReport {
+  input_formula: string;
+  normalized_hill: string;
+  exact_monoisotopic_mass: number;
+  average_mw: number;
+  adducts: EsiAdductIon[];
+  isotope_envelope: [number, number][];
+  matched_adduct?: string | null;
+  hrms_match?: HrmsMatchReport | null;
 }

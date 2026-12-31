@@ -12,6 +12,7 @@ description = "Chromatographic DSP: purification physics, arPLS/AsLS baselines, 
 [dependencies]
 chrom-model = { path = "../chrom-model" }
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 
 [lints]

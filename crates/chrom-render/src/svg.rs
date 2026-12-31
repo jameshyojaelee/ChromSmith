@@ -1,8 +1,8 @@
 use std::fmt::Write as _;
 
 use chrom_dsp::{
-    A260A280Result, ChiralEeResult, PoolYieldResult, SecMwEstimate, SecStressOverlayResult,
-    apply_injection_zero_and_delay, channel_volumes_ml,
+    A260A280Result, ChiralEeResult, IntegrationSummary, PoolYieldResult, SecMwEstimate,
+    SecStressOverlayResult, apply_injection_zero_and_delay, channel_volumes_ml,
 };
 use chrom_model::{ChannelKind, ChromRun, POSTURE_NOTICE};
 use serde::{Deserialize, Serialize};
@@ -698,6 +698,264 @@ pub fn render_sec_stress_overlay(
         r##"    <text x="{:.2}" y="{:.2}" font-size="8.5" fill="#64748B">Rec% = Total Area Recovery vs T0 (&lt;90% = frit-loss alert)</text>"##,
         tx0 + 8.0,
         mt + th - 6.0
+    );
+    let _ = writeln!(&mut svg, "  </g>");
+    let _ = writeln!(&mut svg, "</svg>");
+
+    sanitize_svg_firewall(&svg)
+}
+
+/// Render an **Analytical Chromatogram with Integrated Peaks & Baseline** SVG:
+/// - Baseline curve (dashed slate), shaded integrated peak areas (honoring tangent-skim curves),
+///   primary signal trace (solid navy), peak apex labels, Pharmacopeia convention pill, and
+///   permanent Non-GMP posture notice.
+pub fn render_analytical_peaks_svg(
+    run: &ChromRun,
+    x: &[f64],
+    y: &[f64],
+    baseline: &[f64],
+    summary: &IntegrationSummary,
+) -> Result<String, ChromRenderError> {
+    let n = x.len();
+    if n != y.len() || n != baseline.len() || n < 2 {
+        return Err(ChromRenderError::MissingData(
+            "render_analytical_peaks_svg requires equal x/y/baseline length >= 2".into(),
+        ));
+    }
+
+    let width = 920.0_f64;
+    let height = 500.0_f64;
+    let ml = 72.0_f64;
+    let mr = 32.0_f64;
+    let mt = 60.0_f64;
+    let mb = 96.0_f64;
+    let pw = width - ml - mr;
+    let ph = height - mt - mb;
+
+    let x_min = x.iter().copied().fold(f64::INFINITY, f64::min);
+    let x_max = x.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let x_span = (x_max - x_min).max(1e-6);
+
+    let mut y_min = 0.0_f64;
+    let mut y_max = 0.01_f64;
+    for (&yv, &bv) in y.iter().zip(baseline.iter()) {
+        if yv.is_finite() {
+            y_min = y_min.min(yv);
+            y_max = y_max.max(yv);
+        }
+        if bv.is_finite() {
+            y_min = y_min.min(bv);
+            y_max = y_max.max(bv);
+        }
+    }
+    let y_span = (y_max - y_min).max(1e-6);
+    let y_lo = y_min - 0.04 * y_span;
+    let y_hi = y_max + 0.14 * y_span;
+    let y_range = (y_hi - y_lo).max(1e-9);
+
+    let sx = |xv: f64| ml + ((xv - x_min) / x_span) * pw;
+    let sy = |yv: f64| mt + ph - ((yv - y_lo) / y_range) * ph;
+
+    let mut svg = String::with_capacity(8192);
+    let _ = writeln!(
+        &mut svg,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="920" height="500" viewBox="0 0 920 500" font-family="Helvetica, Arial, sans-serif">"##
+    );
+    let _ = writeln!(
+        &mut svg,
+        r##"  <rect x="0" y="0" width="920" height="500" fill="#FFFFFF"/>"##
+    );
+
+    // Layer 1: Axes & gridlines
+    let _ = writeln!(&mut svg, r##"  <g id="layer-axes">"##);
+    let _ = writeln!(
+        &mut svg,
+        r##"    <rect x="{ml:.2}" y="{mt:.2}" width="{pw:.2}" height="{ph:.2}" fill="none" stroke="#1E293B" stroke-width="1.2"/>"##
+    );
+    for i in 0..=5 {
+        let frac = i as f64 / 5.0;
+        let yv = y_lo + frac * y_range;
+        let py = sy(yv);
+        let _ = writeln!(
+            &mut svg,
+            r##"    <line x1="{ml:.2}" y1="{py:.2}" x2="{:.2}" y2="{py:.2}" stroke="#E2E8F0" stroke-width="0.7"/>"##,
+            ml + pw
+        );
+        let _ = writeln!(
+            &mut svg,
+            r##"    <text x="{:.2}" y="{:.2}" font-size="9.5" fill="#1E293B" text-anchor="end">{yv:.3}</text>"##,
+            ml - 8.0,
+            py + 3.5
+        );
+    }
+    for i in 0..=6 {
+        let frac = i as f64 / 6.0;
+        let xv = x_min + frac * x_span;
+        let px = sx(xv);
+        let _ = writeln!(
+            &mut svg,
+            r##"    <line x1="{px:.2}" y1="{:.2}" x2="{px:.2}" y2="{:.2}" stroke="#1E293B" stroke-width="1.0"/>"##,
+            mt + ph,
+            mt + ph + 4.5
+        );
+        let _ = writeln!(
+            &mut svg,
+            r##"    <text x="{px:.2}" y="{:.2}" font-size="9.5" fill="#1E293B" text-anchor="middle">{xv:.2}</text>"##,
+            mt + ph + 18.0
+        );
+    }
+    let _ = writeln!(
+        &mut svg,
+        r##"    <text x="{:.2}" y="{:.2}" font-size="11" font-weight="bold" fill="#0F172A" text-anchor="middle">Retention Time / Axis</text>"##,
+        ml + pw * 0.5,
+        mt + ph + 36.0
+    );
+    let _ = writeln!(
+        &mut svg,
+        r##"    <text x="18" y="{:.2}" font-size="11" font-weight="bold" fill="#0F172A" text-anchor="middle" transform="rotate(-90 18 {:.2})">Signal Response</text>"##,
+        mt + ph * 0.5,
+        mt + ph * 0.5
+    );
+    let _ = writeln!(&mut svg, "  </g>");
+
+    // Layer 2: Shaded integrated peak polygons
+    let _ = writeln!(&mut svg, r##"  <g id="layer-peaks">"##);
+    let peak_fills = ["#BFDBFE", "#CCFBF1", "#FDE68A", "#E9D5FF", "#A7F3D0", "#FECACA"];
+    for (p_idx, pk) in summary.peaks.iter().enumerate() {
+        let s_i = x.partition_point(|&v| v < pk.start_x).min(n - 1);
+        let e_i = x.partition_point(|&v| v <= pk.end_x).saturating_sub(1).min(n - 1);
+        if e_i > s_i {
+            let fill = peak_fills[p_idx % peak_fills.len()];
+            let mut poly = String::with_capacity((e_i - s_i + 4) * 16);
+            let step = ((e_i - s_i) / 160).max(1);
+            let mut i = s_i;
+            while i <= e_i {
+                let _ = write!(&mut poly, "{:.2},{:.2} ", sx(x[i]), sy(y[i]));
+                if i == e_i {
+                    break;
+                }
+                i = (i + step).min(e_i);
+            }
+            let mut j = e_i;
+            loop {
+                let _ = write!(&mut poly, "{:.2},{:.2} ", sx(x[j]), sy(baseline[j]));
+                if j <= s_i {
+                    break;
+                }
+                j = j.saturating_sub(step).max(s_i);
+            }
+            let _ = writeln!(
+                &mut svg,
+                r##"    <polygon points="{}" fill="{fill}" fill-opacity="0.45" stroke="none"/>"##,
+                poly.trim()
+            );
+            // Boundary drop ticks
+            let px_s = sx(x[s_i]);
+            let px_e = sx(x[e_i]);
+            let _ = writeln!(
+                &mut svg,
+                r##"    <line x1="{px_s:.2}" y1="{:.2}" x2="{px_s:.2}" y2="{:.2}" stroke="#475569" stroke-width="0.9" stroke-dasharray="2,2"/>"##,
+                sy(baseline[s_i]),
+                sy(y[s_i])
+            );
+            let _ = writeln!(
+                &mut svg,
+                r##"    <line x1="{px_e:.2}" y1="{:.2}" x2="{px_e:.2}" y2="{:.2}" stroke="#475569" stroke-width="0.9" stroke-dasharray="2,2"/>"##,
+                sy(baseline[e_i]),
+                sy(y[e_i])
+            );
+        }
+        // Exponential tangent skim curve if present
+        if !pk.skim_curve.is_empty() {
+            let mut kpts = String::new();
+            for &(kx, ky_net) in &pk.skim_curve {
+                let idx = x.partition_point(|&v| v < kx).min(n - 1);
+                let _ = write!(&mut kpts, "{:.2},{:.2} ", sx(kx), sy(baseline[idx] + ky_net));
+            }
+            let _ = writeln!(
+                &mut svg,
+                r##"    <polyline fill="none" stroke="#DC2626" stroke-width="1.5" stroke-dasharray="4,2" points="{}"/>"##,
+                kpts.trim()
+            );
+        }
+    }
+    let _ = writeln!(&mut svg, "  </g>");
+
+    // Layer 3: Baseline & primary chromatogram trace
+    let _ = writeln!(&mut svg, r##"  <g id="layer-traces">"##);
+    let base_pts = build_polyline_points(x, baseline, sx, sy, 800);
+    let _ = writeln!(
+        &mut svg,
+        r##"    <polyline fill="none" stroke="#64748B" stroke-width="1.3" stroke-dasharray="5,3" points="{base_pts}"/>"##
+    );
+    let sig_pts = build_polyline_points(x, y, sx, sy, 900);
+    let _ = writeln!(
+        &mut svg,
+        r##"    <polyline fill="none" stroke="#1F4E79" stroke-width="1.9" points="{sig_pts}"/>"##
+    );
+    let _ = writeln!(&mut svg, "  </g>");
+
+    // Layer 4: Title, convention pill, peak apex callouts, and footer
+    let _ = writeln!(&mut svg, r##"  <g id="layer-annotations">"##);
+    let _ = writeln!(
+        &mut svg,
+        r##"    <text x="{ml:.2}" y="26" font-size="14" font-weight="bold" fill="#0F172A">{} — Analytical Peak Integration</text>"##,
+        esc(&run.title)
+    );
+    let _ = writeln!(
+        &mut svg,
+        r##"    <text x="{:.2}" y="26" font-size="9.5" fill="#64748B" text-anchor="end">{}</text>"##,
+        ml + pw,
+        esc(POSTURE_NOTICE)
+    );
+    let _ = writeln!(
+        &mut svg,
+        r##"    <rect x="{ml:.2}" y="35" width="350" height="18" rx="9" fill="#EEF2FF" stroke="#6366F1" stroke-width="0.8"/>"##
+    );
+    let _ = writeln!(
+        &mut svg,
+        r##"    <text x="{:.2}" y="47.5" font-size="9.2" font-weight="bold" fill="#3730A3">{}</text>"##,
+        ml + 10.0,
+        esc(&summary.convention_badge)
+    );
+
+    // Label up to 12 largest peaks at apex
+    let mut labeled: Vec<&chrom_dsp::IntegratedPeak> = summary.peaks.iter().collect();
+    labeled.sort_by(|a, b| b.area.total_cmp(&a.area));
+    labeled.truncate(12);
+    for pk in labeled {
+        let apex_i = x.partition_point(|&v| v < pk.retention_x).min(n - 1);
+        let px = sx(pk.retention_x).clamp(ml + 12.0, ml + pw - 12.0);
+        let py = (sy(y[apex_i]) - 8.0).max(mt + 12.0);
+        let tag = match pk.label.as_deref() {
+            Some(l) if !l.trim().is_empty() => format!("{l} ({:.2})", pk.retention_x),
+            _ => format!("#{} {:.2} ({:.1}%)", pk.index, pk.retention_x, pk.area_percent),
+        };
+        let _ = writeln!(
+            &mut svg,
+            r##"    <text x="{px:.2}" y="{py:.2}" font-size="8.5" font-weight="bold" fill="#0F172A" text-anchor="middle">{}</text>"##,
+            esc(&tag)
+        );
+    }
+
+    let manual_flag = summary.peaks.iter().any(|p| p.manual_edited);
+    let foot_y = height - 38.0;
+    let _ = writeln!(
+        &mut svg,
+        r##"    <rect x="{ml:.2}" y="{foot_y:.2}" width="{pw:.2}" height="28" rx="4" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="0.9"/>"##
+    );
+    let foot_text = format!(
+        "Peaks: {} | Total Area: {:.5} | Manual Overrides: {}",
+        summary.peaks.len(),
+        summary.total_area,
+        if manual_flag { "Active" } else { "Auto" }
+    );
+    let _ = writeln!(
+        &mut svg,
+        r##"    <text x="{:.2}" y="{:.2}" font-size="9.5" fill="#334155">{}</text>"##,
+        ml + 10.0,
+        foot_y + 18.0,
+        esc(&foot_text)
     );
     let _ = writeln!(&mut svg, "  </g>");
     let _ = writeln!(&mut svg, "</svg>");

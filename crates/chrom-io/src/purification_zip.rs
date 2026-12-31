@@ -370,6 +370,7 @@ fn parse_synthetic_purification_xml(
         column,
         sample,
         posture_notice: POSTURE_NOTICE.to_string(),
+        integration_overrides: None,
     };
     run.validate_finite()?;
     Ok(run)
@@ -734,6 +735,7 @@ fn parse_fplc_chromatogram_xmls(
             ..SampleMetadata::default()
         },
         posture_notice: POSTURE_NOTICE.to_string(),
+        integration_overrides: None,
     };
     run.validate_finite()?;
     Ok(run)

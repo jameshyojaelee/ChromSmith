@@ -2,26 +2,34 @@ use std::fs;
 use std::path::PathBuf;
 
 use chrom_dsp::{
-    A260A280Result, CalibrationLevel, CalibrationResult, CalibrationWeighting, ChiralEeResult,
-    IntegrationSummary, MethodConvention, PdaHomogeneityResult, PoolYieldResult, SecMwEstimate,
-    SecOverlayConfig, SecStandardPoint, SecStressOverlayResult, ShiftedFraction, analyze_chiral_ee,
-    analyze_pda_homogeneity, analyze_sec_stress_overlay, apply_injection_zero_and_delay,
-    compute_a260_a280_ratio, compute_pool_yield, estimate_apparent_sec_mw, fit_calibration_curve,
+    A260A280Result, BaselineMethod, CalibrationLevel, CalibrationResult, CalibrationWeighting,
+    ChiralEeResult, EmgFit, IntegrationSummary, MethodConvention,
+    PdaHomogeneityResult, PoolYieldResult, ProcessingMethod, SecMwEstimate, SecOverlayConfig,
+    SecStandardPoint, SecStressOverlayResult, SequenceBatchReport, SequenceInjectionRow,
+    ShiftedFraction, TargetCompoundSpec, analyze_chiral_ee, analyze_pda_homogeneity,
+    analyze_sec_stress_overlay, apply_injection_zero_and_delay, compute_a260_a280_ratio,
+    compute_pool_yield, estimate_apparent_sec_mw, evaluate_sequence_batch, fit_calibration_curve,
+    fit_emg_peak,
 };
 use chrom_engine::{
-    ChromSession, DemoDatasetId, DemoDescriptor, PStashConstructImport, SessionSnapshot,
-    ViewportSample, demo_his_sec_protein_purification, demo_igg_sec_6run_stress,
-    export_figsmith_panel, export_pixelogy_gel_manifest, export_sigcurve_kinetics, list_demos,
-    osi_app_v2_manifest,
+    ChromSession, DemoDatasetId, DemoDescriptor, PStashConstructImport, RunIntegrationReport,
+    SessionSnapshot, ViewportSample, default_analytical_sequence_bundle,
+    demo_his_sec_protein_purification, demo_igg_sec_6run_stress, export_figsmith_panel,
+    export_pixelogy_gel_manifest, export_sigcurve_kinetics, list_demos, osi_app_v2_manifest,
 };
 use chrom_io::{
-    AndiChromCdf, ClosedVendorBridge, IoLimits, LegacyResCompound, OsiIndexedMzmlAdapter,
-    PurificationZipArchive, parse_allotrope_asm, parse_tabular_chromatogram,
+    AndiChromCdf, ClosedVendorBridge, FormulaAdductReport, IoLimits, LegacyResCompound,
+    MsScanHeader, MsSpectrumView, OsiIndexedMzmlAdapter, PurificationZipArchive,
+    analyze_formula_and_match_spectrum, parse_allotrope_asm, parse_tabular_chromatogram,
 };
-use chrom_model::{ArchiveLimits, ChromArchive, ChromRun, ColumnMetadata, Modality, POSTURE_NOTICE};
+use chrom_model::{
+    ArchiveLimits, ChromArchive, ChromRun, ColumnMetadata, Modality, POSTURE_NOTICE,
+    RunIntegrationOverrides,
+};
 use chrom_render::{
-    render_chiral_butterfly, render_chiral_butterfly_pdf, render_purification_figure_1a,
-    render_purification_pdf, render_sec_overlay_pdf, render_sec_stress_overlay,
+    render_analytical_peaks_pdf, render_analytical_peaks_svg, render_chiral_butterfly,
+    render_chiral_butterfly_pdf, render_purification_figure_1a, render_purification_pdf,
+    render_sec_overlay_pdf, render_sec_stress_overlay, render_sequence_batch_pdf,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -67,6 +75,21 @@ pub struct PoolYieldReportDto {
     pub posture_notice: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DefaultSequenceBundleDto {
+    pub method: ProcessingMethod,
+    pub rows: Vec<SequenceInjectionRow>,
+}
+
+/// Maximum number of files accepted in a single multi-file open dialog selection.
+const MAX_MULTI_OPEN_FILES: usize = 64;
+/// Maximum `.chrommethod.json` size accepted from disk (2 MiB).
+const MAX_METHOD_FILE_BYTES: u64 = 2 * 1024 * 1024;
+/// Maximum number of points accepted by `chrom_fit_emg_peak`.
+const MAX_EMG_FIT_POINTS: usize = 100_000;
+/// Maximum number of MS peaks returned to the UI per spectrum read.
+const MAX_SPECTRUM_PEAKS_CAP: usize = 50_000;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChiralAnalyzeRequest {
@@ -233,6 +256,11 @@ fn open_file_into_session(
     };
 
     let id = session.add_run(run).map_err(|e| e.to_string())?;
+    if ext == "mzml" {
+        session
+            .register_mzml_file_source(&id, pb)
+            .map_err(|e| e.to_string())?;
+    }
     session.set_active_run(&id).map_err(|e| e.to_string())?;
     build_snapshot(session)
 }
@@ -283,13 +311,40 @@ fn render_figure_bytes(
             "unsupported figure format '{format}' (expected pdf or svg)"
         ));
     }
-    if !matches!(kind, "purification" | "chiral" | "sec") {
+    if !matches!(kind, "purification" | "chiral" | "sec" | "analytical") {
         return Err(format!(
-            "unsupported figure kind '{kind}' (expected purification, chiral, or sec)"
+            "unsupported figure kind '{kind}' (expected purification, chiral, sec, or analytical)"
         ));
     }
 
     match (kind, format) {
+        ("analytical", fmt) => {
+            let run = session.active_run().map_err(|e| e.to_string())?;
+            let skim = auto_tangent_skim.unwrap_or(true);
+            let report = session
+                .analyze_run_integration(Some(&run.id), None, None, skim)
+                .map_err(|e| e.to_string())?;
+            if fmt == "svg" {
+                render_analytical_peaks_svg(
+                    &run,
+                    &report.x,
+                    &report.y_raw,
+                    &report.baseline,
+                    &report.summary,
+                )
+                .map(String::into_bytes)
+                .map_err(|e| e.to_string())
+            } else {
+                render_analytical_peaks_pdf(
+                    &run,
+                    &report.x,
+                    &report.y_raw,
+                    &report.baseline,
+                    &report.summary,
+                )
+                .map_err(|e| e.to_string())
+            }
+        }
         ("chiral", fmt) => {
             let all_runs = session.all_runs().map_err(|e| e.to_string())?;
             let snap = session.snapshot().map_err(|e| e.to_string())?;
@@ -441,11 +496,71 @@ pub async fn chrom_pick_and_open_file(
 }
 
 #[tauri::command]
+pub async fn chrom_pick_and_open_files(
+    state: State<'_, DesktopState>,
+) -> Result<Option<DesktopSnapshotDto>, String> {
+    #[allow(unused_mut)]
+    let mut dialog = rfd::AsyncFileDialog::new().set_title("Open Chromatography Data (Single or Batch)");
+    #[cfg(not(target_os = "macos"))]
+    {
+        dialog = dialog
+            .add_filter(
+                "Chromatography Files",
+                &[
+                    "chrom", "chromz", "mzML", "mzml", "cdf", "zip", "res", "csv", "tsv", "json",
+                ],
+            )
+            .add_filter("All Files", &["*"]);
+    }
+
+    let Some(handles) = dialog.pick_files().await else {
+        return Ok(None);
+    };
+    if handles.is_empty() {
+        return Ok(None);
+    }
+    if handles.len() > MAX_MULTI_OPEN_FILES {
+        return Err(format!(
+            "selected {} files, exceeding maximum batch open limit of {MAX_MULTI_OPEN_FILES}",
+            handles.len()
+        ));
+    }
+
+    let mut paths = Vec::with_capacity(handles.len());
+    for h in handles {
+        let p = h
+            .path()
+            .to_str()
+            .ok_or_else(|| "selected path contains invalid UTF-8".to_string())?
+            .to_string();
+        paths.push(p);
+    }
+
+    let session = state.session.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut last_snap = None;
+        for p in paths {
+            last_snap = Some(
+                open_file_into_session(&session, &p, None)
+                    .map_err(|e| format!("{p}: {e}"))?,
+            );
+        }
+        Ok(last_snap)
+    })
+    .await
+    .map_err(|e| format!("batch file open worker failed: {e}"))?
+}
+
+#[tauri::command]
 pub async fn chrom_save_archive_dialog(
     state: State<'_, DesktopState>,
     format: Option<String>,
 ) -> Result<Option<String>, String> {
-    let active_run = state.session.active_run().map_err(|e| e.to_string())?;
+    let active_id = state.session.active_run().map_err(|e| e.to_string())?.id;
+    let active_run = state
+        .session
+        .export_run_with_overrides(&active_id)
+        .map_err(|e| e.to_string())?;
     let default_ext = match format
         .as_deref()
         .unwrap_or("chromz")
@@ -964,6 +1079,382 @@ pub fn chrom_get_osi_manifest() -> Value {
     osi_app_v2_manifest()
 }
 
+// ---------- Manual Peak & Baseline Editing ----------
+
+#[tauri::command]
+pub fn chrom_analyze_run_integration(
+    state: State<'_, DesktopState>,
+    run_id: Option<String>,
+    channel_id: Option<String>,
+    baseline_method: Option<BaselineMethod>,
+    auto_tangent_skim: Option<bool>,
+) -> Result<RunIntegrationReport, String> {
+    state
+        .session
+        .analyze_run_integration(
+            run_id.as_deref(),
+            channel_id.as_deref(),
+            baseline_method,
+            auto_tangent_skim.unwrap_or(true),
+        )
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn chrom_set_integration_overrides(
+    state: State<'_, DesktopState>,
+    run_id: String,
+    overrides: RunIntegrationOverrides,
+) -> Result<DesktopSnapshotDto, String> {
+    state
+        .session
+        .set_integration_overrides(&run_id, overrides)
+        .map_err(|e| e.to_string())?;
+    build_snapshot(&state.session)
+}
+
+#[tauri::command]
+pub fn chrom_reset_integration_overrides(
+    state: State<'_, DesktopState>,
+    run_id: String,
+) -> Result<DesktopSnapshotDto, String> {
+    state
+        .session
+        .reset_integration_overrides(&run_id)
+        .map_err(|e| e.to_string())?;
+    build_snapshot(&state.session)
+}
+
+#[tauri::command]
+pub fn chrom_split_peak(
+    state: State<'_, DesktopState>,
+    run_id: String,
+    peak_index: usize,
+    split_x: f64,
+) -> Result<DesktopSnapshotDto, String> {
+    state
+        .session
+        .split_peak(&run_id, peak_index, split_x)
+        .map_err(|e| e.to_string())?;
+    build_snapshot(&state.session)
+}
+
+#[tauri::command]
+pub fn chrom_merge_peaks(
+    state: State<'_, DesktopState>,
+    run_id: String,
+    first_index: usize,
+    second_index: usize,
+) -> Result<DesktopSnapshotDto, String> {
+    state
+        .session
+        .merge_peaks(&run_id, first_index, second_index)
+        .map_err(|e| e.to_string())?;
+    build_snapshot(&state.session)
+}
+
+#[tauri::command]
+pub fn chrom_fit_emg_peak(x: Vec<f64>, y: Vec<f64>) -> Result<EmgFit, String> {
+    if x.len() > MAX_EMG_FIT_POINTS || y.len() > MAX_EMG_FIT_POINTS {
+        return Err(format!(
+            "EMG fit slice length exceeds maximum {MAX_EMG_FIT_POINTS}"
+        ));
+    }
+    fit_emg_peak(&x, &y).map_err(|e| e.to_string())
+}
+
+// ---------- Sequence Batch Table & Processing Methods ----------
+
+fn build_default_sequence_bundle(session: &ChromSession) -> Result<DefaultSequenceBundleDto, String> {
+    let all_runs = session.all_runs().map_err(|e| e.to_string())?;
+    let demo = default_analytical_sequence_bundle();
+    let is_demo_loaded = !all_runs.is_empty()
+        && demo
+            .runs
+            .iter()
+            .all(|dr| all_runs.iter().any(|r| r.id == dr.id && r.raw_sha256 == dr.raw_sha256));
+    if is_demo_loaded {
+        return Ok(DefaultSequenceBundleDto {
+            method: demo.method,
+            rows: demo.rows,
+        });
+    }
+
+    // Build a clean editable scaffold from whatever runs are currently loaded
+    let snap = session.snapshot().map_err(|e| e.to_string())?;
+    let mut expected_rt = 5.0_f64;
+    if let Ok(report) = session.analyze_run_integration(None, None, None, true)
+        && let Some(top) = report
+            .summary
+            .peaks
+            .iter()
+            .max_by(|a, b| a.area.total_cmp(&b.area))
+    {
+        expected_rt = top.retention_x;
+    }
+
+    let method = ProcessingMethod {
+        format_version: chrom_dsp::CHROM_METHOD_FORMAT_VERSION.to_string(),
+        name: "Custom Sequence Method".to_string(),
+        description: "Editable processing method template for loaded workspace runs.".to_string(),
+        baseline_method: BaselineMethod::default(),
+        convention: snap.convention,
+        auto_tangent_skim: true,
+        calibration_weighting: CalibrationWeighting::InvX2,
+        targets: vec![TargetCompoundSpec {
+            name: "Analyte_1".to_string(),
+            expected_rt_min: expected_rt,
+            rt_tolerance_min: 0.35,
+            is_istd: false,
+            istd_name: None,
+            concentration_unit: "ng/mL".to_string(),
+            channel_id: None,
+        }],
+        qc_acceptance_pct: 15.0,
+        lloq_acceptance_pct: 20.0,
+        max_carryover_pct_of_lloq: 20.0,
+        min_resolution_rs: Some(1.5),
+        max_tailing_5pct: Some(2.0),
+        min_plates_n: Some(2000.0),
+        posture_notice: POSTURE_NOTICE.to_string(),
+    };
+
+    let rows = all_runs
+        .into_iter()
+        .map(|r| chrom_dsp::SequenceInjectionRow {
+            run_id: r.id,
+            sample_name: r.title,
+            role: if r.sample.is_blank {
+                chrom_dsp::InjectionRole::Blank
+            } else {
+                chrom_dsp::InjectionRole::Unknown
+            },
+            group_label: None,
+            nominal_conc: None,
+            nominal_conc_by_compound: std::collections::HashMap::new(),
+            dilution_factor: 1.0,
+            is_lloq: false,
+            enabled: true,
+        })
+        .collect();
+
+    Ok(DefaultSequenceBundleDto { method, rows })
+}
+
+#[tauri::command]
+pub fn chrom_get_default_sequence_bundle(
+    state: State<'_, DesktopState>,
+) -> Result<DefaultSequenceBundleDto, String> {
+    build_default_sequence_bundle(&state.session)
+}
+
+#[tauri::command]
+pub fn chrom_evaluate_sequence_batch(
+    state: State<'_, DesktopState>,
+    method: ProcessingMethod,
+    rows: Vec<SequenceInjectionRow>,
+) -> Result<SequenceBatchReport, String> {
+    let runs = state.session.all_runs().map_err(|e| e.to_string())?;
+    let snap = state.session.snapshot().map_err(|e| e.to_string())?;
+    evaluate_sequence_batch(&runs, &method, &rows, &snap.integration_overrides)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn chrom_save_method_dialog(method: ProcessingMethod) -> Result<Option<String>, String> {
+    // Validate and serialize BEFORE opening the Save dialog
+    let json = method.to_json().map_err(|e| e.to_string())?;
+    let stem = sanitize_filename_stem(&method.name);
+    let dialog = rfd::AsyncFileDialog::new()
+        .set_title("Save Processing Method (.chrommethod.json)")
+        .set_file_name(format!("{stem}.chrommethod.json"))
+        .add_filter("ChromSmith Method (.json)", &["json"]);
+
+    let Some(handle) = dialog.save_file().await else {
+        return Ok(None);
+    };
+    let out_path = ensure_extension(handle.path().to_path_buf(), "json");
+    tauri::async_runtime::spawn_blocking(move || {
+        fs::write(&out_path, json.as_bytes())
+            .map_err(|e| format!("failed saving {}: {e}", out_path.display()))?;
+        Ok(Some(out_path.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|e| format!("method save worker failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn chrom_load_method_dialog() -> Result<Option<ProcessingMethod>, String> {
+    #[allow(unused_mut)]
+    let mut dialog = rfd::AsyncFileDialog::new().set_title("Load Processing Method (.chrommethod.json)");
+    #[cfg(not(target_os = "macos"))]
+    {
+        dialog = dialog.add_filter("ChromSmith Method (.json)", &["json"]);
+    }
+
+    let Some(handle) = dialog.pick_file().await else {
+        return Ok(None);
+    };
+    let path = handle.path().to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || {
+        let len = fs::metadata(&path)
+            .map_err(|e| format!("failed inspecting {}: {e}", path.display()))?
+            .len();
+        if len > MAX_METHOD_FILE_BYTES {
+            return Err(format!(
+                "method file {} ({len} bytes) exceeds max limit {MAX_METHOD_FILE_BYTES} bytes",
+                path.display()
+            ));
+        }
+        let s = fs::read_to_string(&path)
+            .map_err(|e| format!("failed reading {}: {e}", path.display()))?;
+        ProcessingMethod::from_json(&s)
+            .map(Some)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("method load worker failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn chrom_export_sequence_report_dialog(
+    state: State<'_, DesktopState>,
+    method: ProcessingMethod,
+    rows: Vec<SequenceInjectionRow>,
+    format: String,
+) -> Result<Option<String>, String> {
+    let norm_fmt = format.to_ascii_lowercase();
+    if !matches!(norm_fmt.as_str(), "csv" | "json" | "pdf") {
+        return Err(format!(
+            "unsupported sequence report format '{format}' (expected csv, json, or pdf)"
+        ));
+    }
+
+    let session = state.session.clone();
+    let fmt_for_render = norm_fmt.clone();
+    let method_name = method.name.clone();
+    // Evaluate & render BEFORE opening Save dialog so errors fail fast cleanly
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        let runs = session.all_runs().map_err(|e| e.to_string())?;
+        let snap = session.snapshot().map_err(|e| e.to_string())?;
+        let report = evaluate_sequence_batch(&runs, &method, &rows, &snap.integration_overrides)
+            .map_err(|e| e.to_string())?;
+        match fmt_for_render.as_str() {
+            "csv" => Ok(report.to_csv().into_bytes()),
+            "json" => serde_json::to_vec_pretty(&report).map_err(|e| e.to_string()),
+            "pdf" => render_sequence_batch_pdf(&report).map_err(|e| e.to_string()),
+            _ => unreachable!(),
+        }
+    })
+    .await
+    .map_err(|e| format!("sequence report render worker failed: {e}"))??;
+
+    let filter_label = match norm_fmt.as_str() {
+        "csv" => "CSV Table (.csv)",
+        "json" => "JSON Report (.json)",
+        _ => "Vector PDF 1.4 (.pdf)",
+    };
+    let stem = sanitize_filename_stem(&method_name);
+    let dialog = rfd::AsyncFileDialog::new()
+        .set_title("Export Sequence Batch Report")
+        .set_file_name(format!("chromsmith_sequence_{stem}.{norm_fmt}"))
+        .add_filter(filter_label, &[norm_fmt.as_str()]);
+
+    let Some(handle) = dialog.save_file().await else {
+        return Ok(None);
+    };
+    let out_path = ensure_extension(handle.path().to_path_buf(), &norm_fmt);
+    tauri::async_runtime::spawn_blocking(move || {
+        fs::write(&out_path, &bytes)
+            .map_err(|e| format!("failed writing {}: {e}", out_path.display()))?;
+        Ok(Some(out_path.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|e| format!("sequence report write worker failed: {e}"))?
+}
+
+// ---------- MS1/MS2 Inspection, Dynamic EIC & Exact-Mass / Adduct Matching ----------
+
+#[tauri::command]
+pub async fn chrom_list_ms_scans(
+    state: State<'_, DesktopState>,
+    run_id: String,
+) -> Result<Vec<MsScanHeader>, String> {
+    let session = state.session.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        session.list_ms_scans(&run_id).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("MS scan index worker failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn chrom_read_ms_spectrum(
+    state: State<'_, DesktopState>,
+    run_id: String,
+    scan_index: usize,
+    max_peaks: Option<usize>,
+) -> Result<MsSpectrumView, String> {
+    let capped = max_peaks.unwrap_or(8_000).clamp(1, MAX_SPECTRUM_PEAKS_CAP);
+    let session = state.session.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        session
+            .read_ms_spectrum(&run_id, scan_index, capped)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("MS spectrum read worker failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn chrom_extract_eic(
+    state: State<'_, DesktopState>,
+    run_id: String,
+    target_mz: f64,
+    ppm_tol: f64,
+) -> Result<DesktopSnapshotDto, String> {
+    let session = state.session.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        session
+            .extract_and_add_eic(&run_id, target_mz, ppm_tol)
+            .map_err(|e| e.to_string())?;
+        build_snapshot(&session)
+    })
+    .await
+    .map_err(|e| format!("EIC extraction worker failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn chrom_analyze_formula_adducts(
+    state: State<'_, DesktopState>,
+    formula: String,
+    adduct_name: Option<String>,
+    run_id: Option<String>,
+    scan_index: Option<usize>,
+    tol_ppm: Option<f64>,
+) -> Result<FormulaAdductReport, String> {
+    let tol = tol_ppm.unwrap_or(10.0);
+    if !tol.is_finite() || tol <= 0.0 || tol > 5000.0 {
+        return Err(format!("tol_ppm must be finite and in (0, 5000], got {tol}"));
+    }
+    let session = state.session.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let spec = if let (Some(rid), Some(sidx)) = (run_id.as_deref(), scan_index) {
+            Some(
+                session
+                    .read_ms_spectrum(rid, sidx, MAX_SPECTRUM_PEAKS_CAP)
+                    .map_err(|e| e.to_string())?,
+            )
+        } else {
+            None
+        };
+        analyze_formula_and_match_spectrum(&formula, adduct_name.as_deref(), spec.as_ref(), tol)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("formula adduct matcher worker failed: {e}"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -998,5 +1489,44 @@ mod tests {
         assert_eq!(&ts[10..11], "T");
         assert_eq!(&ts[13..14], ":");
         assert_eq!(&ts[16..17], ":");
+    }
+
+    #[test]
+    fn analytical_sequence_and_manual_override_commands_roundtrip() {
+        let session = ChromSession::new();
+        session.load_demo(DemoDatasetId::AnalyticalSequenceBatch).unwrap();
+        let bundle = build_default_sequence_bundle(&session).unwrap();
+        assert_eq!(bundle.rows.len(), 12);
+
+        let runs = session.all_runs().unwrap();
+        let snap = session.snapshot().unwrap();
+        let report = evaluate_sequence_batch(
+            &runs,
+            &bundle.method,
+            &bundle.rows,
+            &snap.integration_overrides,
+        )
+        .unwrap();
+        assert!(report.overall_passed);
+
+        // Manual override persists into exported run and restores via add_run
+        let target_id = bundle.rows[0].run_id.clone();
+        let ov = RunIntegrationOverrides {
+            channel_id: None,
+            baseline_anchors: vec![chrom_model::ManualBaselineAnchor { x: 1.0, y: 0.001 }],
+            peaks: vec![],
+            baseline_lambda: Some(1e6),
+        };
+        session.set_integration_overrides(&target_id, ov.clone()).unwrap();
+        let exported = session.export_run_with_overrides(&target_id).unwrap();
+        assert_eq!(exported.integration_overrides, Some(ov));
+        assert!(session.can_undo().unwrap());
+    }
+
+    #[test]
+    fn render_figure_bytes_rejects_unknown_kind() {
+        let session = ChromSession::new();
+        let err = render_figure_bytes(&session, "bogus", "pdf", None, None).unwrap_err();
+        assert!(err.contains("unsupported figure kind"));
     }
 }

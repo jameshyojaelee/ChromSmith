@@ -14,6 +14,7 @@ base64.workspace = true
 chrom-model = { path = "../chrom-model" }
 flate2.workspace = true
 osi-ms-core = { git = "https://github.com/jameshyojaelee/osi", rev = "53e98c7e2a3295695a562bc2b4a2ab363e4feda2" }
+ruzstd.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

@@ -13,7 +13,8 @@ against independent Python reference libraries (`pyteomics`, `pymzml`, `netCDF4`
 
 Writes machine-readable `docs/benchmarks/PUBLIC_VERIFICATION_VERDICT.json`,
 auto-generates `docs/PUBLIC_DATA_VALIDATION_REPORT.md` directly from the verdict JSON
-(eliminating all transcription drift), and saves run artifacts under `$CHROMSMITH_VV_DIR/`.
+(eliminating all transcription drift), and saves run artifacts under `$CHROMSMITH_VV_DIR`
+(defaulting to a temporary directory outside the repository).
 """
 
 from __future__ import annotations
@@ -25,11 +26,11 @@ import io
 import json
 import math
 import os
-import tempfile
 import pathlib
 import resource
 import struct
 import subprocess
+import tempfile
 import time
 import xml.etree.ElementTree as ET
 import zipfile
@@ -43,13 +44,23 @@ import olefile
 import pybaselines
 import pymzml.ms_numpress as pymzml_numpress
 import pyteomics.mzml as pt_mzml
+import zstandard as zstd
 from scipy import integrate, optimize, special
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
-DEFAULT_CACHE_DIR = pathlib.Path(os.environ.get("CHROMSMITH_VV_DIR", str(pathlib.Path(tempfile.gettempdir()) / "chromsmith-vv"))) / "cache"
+_DEFAULT_VV_ROOT = pathlib.Path(
+    os.environ.get(
+        "CHROMSMITH_VV_DIR",
+        str(pathlib.Path(tempfile.gettempdir()) / "chromsmith-vv"),
+    )
+)
+_DEFAULT_CARGO_TARGET = pathlib.Path(
+    os.environ.get("CARGO_TARGET_DIR", str(REPO_ROOT / "target"))
+)
+DEFAULT_CACHE_DIR = _DEFAULT_VV_ROOT / "cache"
 DEFAULT_MANIFEST = REPO_ROOT / "scripts/vv/datasets_manifest.json"
-DEFAULT_VV_BIN = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", str(REPO_ROOT / "target"))) / "release/examples/vv_audit"
-DEFAULT_OUT_DIR = pathlib.Path(os.environ.get("CHROMSMITH_VV_DIR", str(pathlib.Path(tempfile.gettempdir()) / "chromsmith-vv")))
+DEFAULT_VV_BIN = _DEFAULT_CARGO_TARGET / "release/examples/vv_audit"
+DEFAULT_OUT_DIR = _DEFAULT_VV_ROOT
 DEFAULT_VERDICT = REPO_ROOT / "docs/benchmarks/PUBLIC_VERIFICATION_VERDICT.json"
 DEFAULT_REPORT_MD = REPO_ROOT / "docs/PUBLIC_DATA_VALIDATION_REPORT.md"
 DEFAULT_CHROM100_JSON = REPO_ROOT / "docs/benchmarks/CHROM-100.json"
@@ -109,6 +120,70 @@ def decode_numpress_pic_spec(data: bytes) -> list[float]:
             val |= nib << (4 * shift_i)
         out.append(float(val))
     return out
+
+
+def decode_mzml_zstd_xml_python(path: pathlib.Path) -> dict[str, Any]:
+    """Independent Python Zstandard + NumPy byte-unshuffle oracle for PSI-MS MS:1003780/1003781."""
+    root = ET.fromstring(path.read_bytes())
+    dctx = zstd.ZstdDecompressor()
+    spectra: list[dict[str, Any]] = []
+    tics: list[float] = []
+    for idx, sp in enumerate(root.findall(".//{*}spectrum")):
+        mz_arr: np.ndarray | None = None
+        int_arr: np.ndarray | None = None
+        for bda in sp.findall(".//{*}binaryDataArray"):
+            accs = {cv.attrib.get("accession", "") for cv in bda.findall("{*}cvParam")}
+            b_el = bda.find("{*}binary")
+            b64 = (b_el.text or "").strip() if b_el is not None else ""
+            if not b64:
+                continue
+            comp = base64.b64decode(b64)
+            if accs & {"MS:1003780", "MS:1003781"}:
+                with dctx.stream_reader(comp) as reader:
+                    raw = reader.read()
+            elif "MS:1000574" in accs:
+                raw = zlib.decompress(comp)
+            else:
+                raw = comp
+            if "MS:1000523" in accs:
+                width, dtype = 8, "<f8"
+            elif "MS:1000521" in accs:
+                width, dtype = 4, "<f4"
+            else:
+                continue
+            if "MS:1003781" in accs:
+                n_el = len(raw) // width
+                arr = np.frombuffer(raw, dtype=np.uint8).reshape(width, n_el).T.copy().view(dtype).ravel().astype(np.float64)
+            else:
+                arr = np.frombuffer(raw, dtype=dtype).astype(np.float64)
+            if "MS:1000514" in accs:
+                mz_arr = arr
+            elif "MS:1000515" in accs:
+                int_arr = arr
+        if mz_arr is not None and int_arr is not None:
+            n = min(mz_arr.size, int_arr.size)
+            mz_arr = mz_arr[:n]
+            int_arr = int_arr[:n]
+            s_sum = float(np.sum(int_arr[np.isfinite(int_arr) & (int_arr >= 0.0)]))
+            tics.append(s_sum)
+            spectra.append(
+                {
+                    "index": idx,
+                    "id": sp.attrib.get("id", f"scan={idx + 1}"),
+                    "n_points": int(n),
+                    "mz": mz_arr,
+                    "intensities": int_arr,
+                    "tic": s_sum,
+                }
+            )
+    return {
+        "spectra": spectra,
+        "streamed_tic": (
+            {"id": "TIC_streamed", "n_points": len(tics), "i_sum": float(sum(tics))}
+            if tics
+            else None
+        ),
+    }
 
 
 def decode_mzml_numpress_xml_python(path: pathlib.Path) -> list[dict[str, Any]]:
@@ -289,6 +364,29 @@ def inspect_mzml_python(path: pathlib.Path) -> dict[str, Any]:
             }
         )
     except Exception as exc:
+        raw_bytes = path.read_bytes()
+        if b"MS:100378" in raw_bytes:
+            try:
+                zres = decode_mzml_zstd_xml_python(path)
+                if not zres["spectra"]:
+                    raise ValueError("no Zstd spectra decoded by Python oracle")
+                info.update(
+                    {
+                        "py_ok": True,
+                        "oracle_lib": "zstandard+numpy",
+                        "chrom_count": 0,
+                        "total_chroms": 0,
+                        "spectrum_count": len(zres["spectra"]),
+                        "pda_spectrum_count": 0,
+                        "chroms": [],
+                        "streamed_tic": zres["streamed_tic"],
+                        "pda_3d": None,
+                    }
+                )
+                return info
+            except Exception as exc_z:
+                info["error"] = f"pyteomics={type(exc).__name__}: {exc} | zstd={type(exc_z).__name__}: {exc_z}"
+                return info
         # Fallback for MS-Numpress compressed mzMLs using independent XML + zlib + MS-Numpress decoder
         try:
             chroms = decode_mzml_numpress_xml_python(path)
@@ -1210,6 +1308,154 @@ def run_real_trace_dsp_oracle(
     return results
 
 
+def run_ms_and_zstd_oracle(
+    vv_bin: pathlib.Path, cache_dir: pathlib.Path, out_dir: pathlib.Path
+) -> dict[str, Any]:
+    """Verify:
+    1. Exact element-by-element Zstd (MS:1003780) & byte-shuffled Zstd (MS:1003781) float parity
+       on `pwiz_zstd_io.mzML` (1,006 m/z + intensity points) against Python `zstandard` + NumPy.
+    2. Real-data MS1/MS2 scan-list indexing, spectrum decoding, and dynamic EIC extraction on
+       authentic LC-MS/MS `.mzML` runs (`pwiz_small_1_1.mzML`, `zenodo_microalgae_pos_L4.mzML`)
+       against independent `pyteomics` streaming.
+    """
+    zstd_path = cache_dir / "mzml/pwiz_zstd_io.mzML"
+    ms_cases = [
+        {
+            "id": "mzml_pwiz_small_1_1",
+            "path": str(cache_dir / "mzml/pwiz_small_1_1.mzML"),
+            "ms1_scan": 0,
+            "ms2_scan": 2,
+            "eic_mz": 810.4153,
+            "eic_ppm": 25.0,
+        },
+        {
+            "id": "mzml_zenodo_microalgae_lcms",
+            "path": str(cache_dir / "mzml/zenodo_microalgae_pos_L4.mzML"),
+            "ms1_scan": 0,
+            "ms2_scan": 48,
+            "eic_mz": 123.0792,
+            "eic_ppm": 20.0,
+        },
+    ]
+    req = {"zstd_path": str(zstd_path), "ms_files": ms_cases}
+    req_file = out_dir / "phase2_ms_oracle_cases.json"
+    req_file.write_text(json.dumps(req, indent=2), encoding="utf-8")
+    proc = subprocess.run([str(vv_bin), "ms-oracle", str(req_file)], capture_output=True, text=True, check=True)
+    rust = json.loads(proc.stdout)
+
+    # 1. Exact pwiz_zstd_io.mzML comparison (1,006 m/z + 1,006 intensities)
+    py_zstd = decode_mzml_zstd_xml_python(zstd_path)["spectra"][0]
+    r_zstd = rust["zstd_spectrum"]
+    r_mz = np.asarray(r_zstd["mz"], dtype=np.float64)
+    r_int = np.asarray(r_zstd["intensities"], dtype=np.float64)
+    py_mz = py_zstd["mz"]
+    py_int = py_zstd["intensities"]
+    assert r_mz.size == py_mz.size == 1006, f"expected 1006 Zstd points, got {r_mz.size} vs {py_mz.size}"
+    max_abs_mz = float(np.max(np.abs(r_mz - py_mz)))
+    max_abs_int = float(np.max(np.abs(r_int - py_int)))
+    mz_mono = bool(np.all(np.diff(r_mz) > 0.0))
+    mz_finite = bool(np.all(np.isfinite(r_mz)) and np.all(np.isfinite(r_int)))
+    zstd_report = {
+        "file": "mzml/pwiz_zstd_io.mzML",
+        "n_points": int(r_mz.size),
+        "mz_strictly_monotonic": mz_mono,
+        "all_finite": mz_finite,
+        "max_abs_diff_mz": max_abs_mz,
+        "max_abs_diff_intensity": max_abs_int,
+        "passed": mz_mono and mz_finite and max_abs_mz == 0.0 and max_abs_int == 0.0,
+    }
+
+    # 2. Real-data MS1/MS2 scan list & dynamic EIC comparison vs pyteomics
+    ms_reports = []
+    for case, r_item in zip(ms_cases, rust["ms_files"]):
+        fpath = pathlib.Path(case["path"])
+        ms1_cnt = 0
+        ms2_cnt = 0
+        py_ms1_peaks = 0
+        py_ms1_int_sum = 0.0
+        py_ms2_prec = None
+        py_ms2_ce = None
+        eic_mz = float(case["eic_mz"])
+        half_da = eic_mz * float(case["eic_ppm"]) * 1e-6
+        lo_mz, hi_mz = eic_mz - half_da, eic_mz + half_da
+        py_eic_pts = 0
+        py_eic_sum = 0.0
+
+        with pt_mzml.MzML(str(fpath), read_schema=False, use_index=False, decode_binary=True) as r:
+            for idx, s in enumerate(r.iterfind("spectrum")):
+                is_pda = (
+                    "absorption spectrum" in s
+                    or "electromagnetic radiation spectrum" in s
+                    or "wavelength array" in s
+                )
+                if is_pda:
+                    continue
+                lvl = int(s.get("ms level", 1))
+                if lvl == 1:
+                    ms1_cnt += 1
+                    mzs = np.asarray(s.get("m/z array", []), dtype=np.float64)
+                    ints = np.asarray(s.get("intensity array", []), dtype=np.float64)
+                    if idx == case["ms1_scan"]:
+                        py_ms1_peaks = int(mzs.size)
+                        py_ms1_int_sum = float(np.sum(ints))
+                    mask = (mzs >= lo_mz) & (mzs <= hi_mz) & np.isfinite(ints) & (ints >= 0.0)
+                    py_eic_pts += 1
+                    py_eic_sum += float(np.sum(ints[mask]))
+                elif lvl == 2:
+                    ms2_cnt += 1
+                    if idx == case["ms2_scan"]:
+                        plist = s.get("precursorList", {}).get("precursor", [])
+                        if plist:
+                            sions = plist[0].get("selectedIonList", {}).get("selectedIon", [])
+                            if sions:
+                                py_ms2_prec = sions[0].get("selected ion m/z")
+                            py_ms2_ce = plist[0].get("activation", {}).get("collision energy")
+
+        ms1_sum_rel = abs(r_item["ms1_int_sum"] - py_ms1_int_sum) / max(abs(py_ms1_int_sum), 1e-12)
+        eic_sum_rel = abs(r_item["eic_y_sum"] - py_eic_sum) / max(abs(py_eic_sum), 1e-12)
+        prec_diff = (
+            abs(r_item["ms2_precursor_mz"] - float(py_ms2_prec))
+            if (r_item.get("ms2_precursor_mz") is not None and py_ms2_prec is not None)
+            else 0.0
+        )
+        ce_diff = (
+            abs(r_item["ms2_collision_energy_ev"] - float(py_ms2_ce))
+            if (r_item.get("ms2_collision_energy_ev") is not None and py_ms2_ce is not None)
+            else 0.0
+        )
+        passed = (
+            r_item["ms1_count"] == ms1_cnt
+            and r_item["ms2_count"] == ms2_cnt
+            and r_item["ms1_total_peaks"] == py_ms1_peaks
+            and ms1_sum_rel < 1e-5
+            and r_item["eic_n_points"] == py_eic_pts
+            and eic_sum_rel < 1e-4
+            and prec_diff < 1e-6
+            and ce_diff < 1e-6
+        )
+        ms_reports.append(
+            {
+                "id": case["id"],
+                "ms1_count_rust": r_item["ms1_count"],
+                "ms1_count_py": ms1_cnt,
+                "ms2_count_rust": r_item["ms2_count"],
+                "ms2_count_py": ms2_cnt,
+                "ms1_total_peaks": py_ms1_peaks,
+                "ms1_int_sum_rel_diff": ms1_sum_rel,
+                "ms2_precursor_mz": r_item.get("ms2_precursor_mz"),
+                "ms2_collision_energy_ev": r_item.get("ms2_collision_energy_ev"),
+                "eic_mz": eic_mz,
+                "eic_ppm": case["eic_ppm"],
+                "eic_n_points_rust": r_item["eic_n_points"],
+                "eic_n_points_py": py_eic_pts,
+                "eic_y_sum_rel_diff": eic_sum_rel,
+                "passed": passed,
+            }
+        )
+
+    return {"zstd_pwiz_io": zstd_report, "real_ms_scan_and_eic": ms_reports}
+
+
 # ---------------------------------------------------------------------------
 # Auto-Generated Validation Report (ZERO Transcription Drift!)
 # ---------------------------------------------------------------------------
@@ -1306,8 +1552,6 @@ def write_validation_report_markdown(
             status = "REJECT" if f["parity_ok"] else "FAIL"
         elif f["rust_ok"] and f["parity_ok"]:
             status = "PASS"
-        elif f["id"] == "mzml_pwiz_zstd":
-            status = "GAP*"
         elif f["id"] == "mzml_openms_indexed_2_broken":
             status = "EMPTY*"
         else:
@@ -1317,6 +1561,17 @@ def write_validation_report_markdown(
             f"| {idx} | `{f['id']}` | `{f['family']}` | `{f['provenance_kind']}` | "
             f"{f['source']} | {f['license']} | {f['size_bytes']:,} | {status} | "
             f"{f['compared']} | {pk_str} | {f['parity_detail']} |"
+        )
+
+    ms_zstd = verdict.get("ms_and_zstd_oracle", {})
+    zstd_info = ms_zstd.get("zstd_pwiz_io", {})
+    ms_rows = []
+    for mr in ms_zstd.get("real_ms_scan_and_eic", []):
+        ms_rows.append(
+            f"| `{mr['id']}` | {mr['ms1_count_rust']}/{mr['ms1_count_py']} | "
+            f"{mr['ms2_count_rust']}/{mr['ms2_count_py']} | {mr['ms1_total_peaks']} (`{_fmt_sci(mr['ms1_int_sum_rel_diff'])}`) | "
+            f"`m/z {mr['eic_mz']:.4f}` (+/- {mr['eic_ppm']:.0f} ppm): {mr['eic_n_points_rust']}/{mr['eic_n_points_py']} pts (`{_fmt_sci(mr['eic_y_sum_rel_diff'])}`) | "
+            f"{'PASS' if mr['passed'] else 'FAIL'} |"
         )
 
     md = f"""# ChromSmith Public Real-Data Validation & Security Hardening Report
@@ -1354,18 +1609,17 @@ ChromSmith was independently audited and verified against **{cs['total_files']} 
 
 | Input Format Family | Phase 1 Baseline | Hardened Result | Independent Python Oracle Parity (`compared >= 1`) | Key Real-Data Fixes Landed |
 | --- | :---: | :---: | :---: | --- |
-| **`mzML` (LC-MS, SRM, 3D PDA)** | {p12['mzml']['phase1_before']['passed']} / {mzml_total} | **{p12['mzml']['phase2_after']['rust_ok']} / {mzml_total}** | **{mzml_ok} / {mzml_ok}** parsed (all channels incl. Numpress, MS1 TIC, 3,424×123 3D PDA) | Added `MS:1000804` + `MS:1000617` 3D PDA extractor preserving authentic `MS:1000515` units (`MS:1000131` detector counts vs `AU`), `parse_file`/`parse_bytes` parity, broken `<indexedmzML>` offset fallback, cumulative decompression & ratio caps |
+| **`mzML` (LC-MS, SRM, 3D PDA, Zstd)** | {p12['mzml']['phase1_before']['passed']} / {mzml_total} | **{p12['mzml']['phase2_after']['rust_ok']} / {mzml_total}** | **{mzml_ok} / {mzml_ok}** parsed (incl. Zstd `MS:1003780/1003781`, Numpress, MS1 TIC, 3,424×123 3D PDA) | Added pure-Rust `ruzstd` Zstd & byte-shuffled Zstd codec (`MS:1003780..1003785`), fast streaming MS1/MS2 scan indexer & dynamic EIC, `MS:1000804` + `MS:1000617` 3D PDA extractor preserving authentic `MS:1000515` units, broken `<indexedmzML>` offset fallback, cumulative decompression & ratio caps |
 | **ANDI NetCDF-3 (`.cdf`)** | {p12['andi_cdf']['phase1_before']['passed']} / {cdf_total} | **{p12['andi_cdf']['phase2_after']['rust_ok']} / {cdf_total} (100%)** | **{cdf_ok} / {cdf_total}** (`< 1e-6` vs `netCDF4`) | NetCDF-3 unlimited/record dimension striding (unpadded single-var vs 4-byte multi-var), `_FillValue` kept `0.0` (unshifted by `add_offset`), checked overflow guards, pre-allocation EOF bounds check, ANDI-MS (E1948) |
 | **Allotrope ASM (`.json`)** | {p12['allotrope_asm']['phase1_before']['passed']} / {asm_total} *(0/5 complete)* | **{p12['allotrope_asm']['phase2_after']['rust_ok']} / {asm_total} (100%)** | **{asm_ok} / {asm_total}** (**{asm_cubes} / {asm_cubes}** cubes verified on `n_points` & `y_sum`) | Traversed all `liquid chromatography document` and `measurement document` trees + nested `device control` data cubes (`30 + 6 + 6 + 6 + 3 = 51` cubes), proper `sample document` titles, `Seconds -> Minutes` conversion |
 | **Modern FPLC `.zip`** | {p12['fplc_zip']['phase1_before']['passed']} / {fplc_total} | **{p12['fplc_zip']['phase2_after']['rust_ok']} / {fplc_total} (100%)** | **{fplc_ok} / {fplc_total}** (**{fplc_curves} / {fplc_curves}** binary curves verified, `< 1e-6`) | Parses ALL `<Chromatogram>` XMLs in multi-chrom bundles (including `Column Performance Test.Xml`), nested curve ZIP extraction (depth `<= 2`, cumulative ratio cap, `<Curve>` cap), strict NRBF validation |
 | **Instrument CSV / TSV** | {p12['tabular_csv']['phase1_before']['passed']} / {csv_total} | **{p12['tabular_csv']['phase2_after']['rust_ok']} / {csv_total} (100%)** | **{csv_ok} / {csv_total}** (all channels verified on `n_points` & `y_sum`) | UTF-16LE/BE & UTF-8 BOM, 3-row ragged FPLC exports, EU decimal comma (`;`/`\\t`), `#`-headers skipping `Point`, headerless numeric, secondary axis `ChannelKind::Other`, stacked tidy CSV categorical split (`noRNA`/`RNA01`) |
 | **Negative / Edge Real Files** | {p12['edge_negative']['phase1_before']['rejected_cleanly']} / {neg_total} rejected | **{neg_ok} / {neg_total} (100%)** | **{neg_ok} / {neg_total}** clean rejections (0 panics) | Verified non-chromatography NetCDF (`madis-sao`, `ichthyop`), non-FPLC ZIP, plate-reader ASM, and authentic OLE2/CFB (`test-ole-file.doc` streams matched `olefile` identically) |
 
-### 2.2 Honest Remaining Codec & Corpus Boundaries
+### 2.2 Honest Remaining Corpus Boundaries
 
-1. **`mzml_pwiz_zstd` (`MS:1003780`, Zstandard compression):** Upstream `osi-ms-core` currently implements uncompressed, `zlib`, `MS-Numpress`, and combined `zlib + Numpress` codecs, but does not yet decode Zstandard (`MS:1003780`). ChromSmith returns a structured `ChromIoError::InvalidXml` error with **0 panics**.
-2. **`mzml_openms_indexed_2_broken`:** Authentic broken-index test fixture whose `<run id="ru_0"></run>` contains zero spectra and zero chromatograms alongside an out-of-range `<indexListOffset>`. ChromSmith cleanly returns `ChromIoError::MissingRequiredSeries` with **0 panics**.
-3. **Legacy OLE2 `.res` real purification binaries:** ChromSmith's pure-Rust OLE2/CFB v3/v4 structural container reader (`LegacyResCompound::read_cfb_streams`) was verified against `olefile` on an authentic BSD-2-Clause OLE2 document (`test-ole-file.doc`) with exact directory-tree stream parity and clean rejection on non-chromatography streams. Real third-party legacy `.res` instrument files available publicly carry GPL-only licenses incompatible with ChromSmith's strict permissive corpus policy, so only clean-room synthetic `.res` fixtures and the permissive OLE2 container are used for automated V&V.
+1. **`mzml_openms_indexed_2_broken`:** Authentic broken-index test fixture whose `<run id="ru_0"></run>` contains zero spectra and zero chromatograms alongside an out-of-range `<indexListOffset>`. ChromSmith cleanly returns `ChromIoError::MissingRequiredSeries` with **0 panics**.
+2. **Legacy OLE2 `.res` real purification binaries:** ChromSmith's pure-Rust OLE2/CFB v3/v4 structural container reader (`LegacyResCompound::read_cfb_streams`) was verified against `olefile` on an authentic BSD-2-Clause OLE2 document (`test-ole-file.doc`) with exact directory-tree stream parity and clean rejection on non-chromatography streams. Real third-party legacy `.res` instrument files available publicly carry GPL-only licenses incompatible with ChromSmith's strict permissive corpus policy, so only clean-room synthetic `.res` fixtures and the permissive OLE2 container are used for automated V&V.
 
 ---
 
@@ -1398,6 +1652,14 @@ ChromSmith was independently audited and verified against **{cs['total_files']} 
 
 ![Real Public Chromatography Traces Showcase](benchmarks/real_chromatograms_showcase.png)
 
+### 3.3 Pure-Rust Zstandard (`MS:1003780/1003781`) & Real-Data MS1/MS2/Dynamic EIC Oracle
+
+- **`pwiz_zstd_io.mzML` (`MS:1003781` byte-shuffled 64-bit m/z + `MS:1003780` 32-bit intensity, {zstd_info.get('n_points', 0):,} points):** Verified element-by-element against Python `zstandard` + NumPy byte-unshuffle (`max_abs_diff_mz = {_fmt_sci(zstd_info.get('max_abs_diff_mz', 0.0))}`, `max_abs_diff_intensity = {_fmt_sci(zstd_info.get('max_abs_diff_intensity', 0.0))}`, strictly monotonic m/z = `{zstd_info.get('mz_strictly_monotonic', False)}`, status = **{'PASS' if zstd_info.get('passed') else 'FAIL'}**).
+
+| Real `.mzML` Dataset | MS1 Scans (Rust/Py) | MS2 Scans (Rust/Py) | Sample MS1 Peaks (Rel. Diff) | Dynamic EIC Oracle (Pts & Sum Rel. Diff) | Status |
+| --- | :---: | :---: | :---: | --- | :---: |
+{chr(10).join(ms_rows)}
+
 ---
 
 ## 4. Security, Scientific & Renderer Audit Remediation Summary
@@ -1419,7 +1681,7 @@ Every Critical, High, and Medium finding from static and independent security ve
 
 ## 5. Complete Public Corpus Provenance, License & Non-Vacuous Oracle Table ({cs['total_files']} Unique Files)
 
-All {cs['total_files']} deduplicated datasets (0 duplicate SHA-256 hashes) are fetched dynamically out-of-repo into `$CHROMSMITH_VV_DIR/cache` under strictly permissive licenses (`Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `CC-BY-4.0`, `CC0-1.0`, `MIT`). Zero raw public datasets are committed into Git.
+All {cs['total_files']} deduplicated datasets (0 duplicate SHA-256 hashes) are fetched dynamically out-of-repo into `$CHROMSMITH_VV_DIR/cache` (defaulting to a temporary directory outside the repository) under strictly permissive licenses (`Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `CC-BY-4.0`, `CC0-1.0`, `MIT`). Zero raw public datasets are committed into Git.
 
 | # | Dataset ID | Family | Provenance | Source | License | Size (B) | Status | Series Verified | Peaks | Independent Python Oracle Parity (Auto-Populated) |
 | -: | --- | --- | --- | --- | --- | -: | :---: | -: | -: | --- |
@@ -1661,9 +1923,15 @@ def main() -> int:
             }
         )
 
-    # 3. Synthetic + Real-Trace DSP Differential Oracles
+    # 3. Synthetic + Real-Trace DSP Differential Oracles + Real MS1/MS2/Zstd Oracle
     synthetic_dsp = run_synthetic_dsp_oracle(args.vv_bin, args.out_dir)
     real_trace_dsp = run_real_trace_dsp_oracle(args.vv_bin, args.cache_dir, args.out_dir)
+    ms_and_zstd_oracle = run_ms_and_zstd_oracle(args.vv_bin, args.cache_dir, args.out_dir)
+    if not ms_and_zstd_oracle["zstd_pwiz_io"]["passed"]:
+        vacuous_failures.append(f"zstd_pwiz_io failed: {ms_and_zstd_oracle['zstd_pwiz_io']}")
+    for mr in ms_and_zstd_oracle["real_ms_scan_and_eic"]:
+        if not mr["passed"]:
+            vacuous_failures.append(f"ms_scan_eic failed on {mr['id']}: {mr}")
 
     positive_files = [f for f in file_results if f["family"] != "edge_negative"]
     instrument_files = [f for f in file_results if f["provenance_kind"] == "instrument"]
@@ -1695,10 +1963,6 @@ def main() -> int:
             "child_peak_rss_mib": round(child_rss_kb / 1024.0, 2),
             "known_honest_codec_gaps": [
                 {
-                    "id": "mzml_pwiz_zstd",
-                    "reason": "Zstandard mzML binaryDataArray compression (MS:1003780) is not yet implemented in upstream osi-ms-core; returns structured InvalidXml error with 0 panics.",
-                },
-                {
                     "id": "mzml_openms_indexed_2_broken",
                     "reason": "Intentionally empty <run></run> fixture with bogus indexListOffset; returns structured MissingRequiredSeries error with 0 panics.",
                 },
@@ -1718,6 +1982,7 @@ def main() -> int:
         "files": file_results,
         "synthetic_dsp_oracle": synthetic_dsp,
         "real_trace_dsp_oracle": real_trace_dsp,
+        "ms_and_zstd_oracle": ms_and_zstd_oracle,
     }
 
     args.verdict_out.parent.mkdir(parents=True, exist_ok=True)

@@ -535,6 +535,7 @@ impl LegacyResCompound {
                 ..SampleMetadata::default()
             },
             posture_notice: POSTURE_NOTICE.to_string(),
+            integration_overrides: None,
         };
         run.validate_finite()?;
         Ok(run)

@@ -158,6 +158,7 @@ fn make_simple_run(x: Vec<f64>, y: Vec<f64>, id: &str) -> ChromRun {
             ..SampleMetadata::default()
         },
         posture_notice: POSTURE_NOTICE.into(),
+        integration_overrides: None,
     }
 }
 

@@ -9,8 +9,8 @@ import {
 } from "./browserDemoEngine";
 import { openFilePath } from "./client";
 
-test("all 5 built-in dirty wet-lab demos load cleanly", () => {
-  assert.equal(DEMO_DESCRIPTORS.length, 5);
+test("all 6 built-in dirty wet-lab demos load cleanly", () => {
+  assert.equal(DEMO_DESCRIPTORS.length, 6);
   for (const demo of DEMO_DESCRIPTORS) {
     const snap = browserDemoEngine.loadDemo(demo.slug);
     assert.ok(snap.activeRun, `demo ${demo.slug} should activate a run`);
@@ -114,4 +114,89 @@ test("analyzeSecOverlay honors custom recovery_alert_threshold_pct", () => {
     strict.runs.filter((r) => r.insoluble_frit_loss_flag).length >
       loose.runs.filter((r) => r.insoluble_frit_loss_flag).length
   );
+});
+
+test("manual peak editing supports boundary overrides, split, merge, anchors, and undo/redo", () => {
+  const snap = browserDemoEngine.loadDemo("his_sec_protein_purification");
+  const runId = snap.activeRun!.id;
+  const autoRep = browserDemoEngine.analyzeRunIntegration(runId);
+  assert.ok(autoRep.summary.peaks.length >= 1);
+  assert.equal(autoRep.is_manual, false);
+
+  const p0 = autoRep.summary.peaks[0];
+  const midX = 0.5 * (p0.start_x + p0.end_x);
+  const splitSnap = browserDemoEngine.splitPeak(runId, 0, midX);
+  assert.equal(splitSnap.canUndo, true);
+  const splitRep = browserDemoEngine.analyzeRunIntegration(runId);
+  assert.equal(splitRep.is_manual, true);
+  assert.equal(splitRep.summary.peaks.length, autoRep.summary.peaks.length + 1);
+
+  browserDemoEngine.mergePeaks(runId, 0, 1);
+  const mergedRep = browserDemoEngine.analyzeRunIntegration(runId);
+  assert.equal(mergedRep.summary.peaks.length, autoRep.summary.peaks.length);
+
+  // Undo merge -> back to split count
+  browserDemoEngine.undo();
+  assert.equal(
+    browserDemoEngine.analyzeRunIntegration(runId).summary.peaks.length,
+    autoRep.summary.peaks.length + 1
+  );
+
+  // Reset returns to automatic
+  browserDemoEngine.resetIntegrationOverrides(runId);
+  assert.equal(browserDemoEngine.analyzeRunIntegration(runId).is_manual, false);
+});
+
+test("12-injection analytical sequence batch evaluates WLS, dilution, QCs, and carryover", () => {
+  browserDemoEngine.loadDemo("analytical_sequence_batch");
+  const bundle = browserDemoEngine.getDefaultSequenceBundle();
+  assert.equal(bundle.rows.length, 12);
+
+  const report = browserDemoEngine.evaluateSequenceBatch(bundle.method, bundle.rows);
+  assert.equal(report.rows.length, 12);
+  assert.equal(report.calibrations.length, 1);
+  const cal = report.calibrations[0];
+  assert.ok(cal.calibration);
+  assert.ok(cal.calibration.r_squared_weighted > 0.99);
+  assert.equal(cal.carryover_passed, true);
+  assert.equal(report.overall_passed, true);
+
+  // 5x dilution sample should scale raw concentration by 5
+  const dilRow = report.rows.find((r) => r.sample_name === "Unknown_5x_Dil");
+  assert.ok(dilRow);
+  const m = dilRow.measurements[0];
+  assert.ok(m.raw_conc != null && m.dilution_corrected_conc != null);
+  assert.ok(Math.abs(m.dilution_corrected_conc / m.raw_conc - 5.0) < 1e-9);
+});
+
+test("PDA HRMS demo supports MS1/MS2 inspection, dynamic EIC, and caffeine isotope match", () => {
+  const snap = browserDemoEngine.loadDemo("pda_coeluting_saturation");
+  const runId = snap.activeRun!.id;
+  const scans = browserDemoEngine.listMsScans(runId);
+  assert.equal(scans.length, 5);
+  assert.ok(scans.some((s) => s.ms_level === 1));
+  assert.ok(scans.some((s) => s.ms_level === 2 && Math.abs((s.precursor_mz ?? 0) - 195.0877) < 0.01));
+
+  const spec0 = browserDemoEngine.readMsSpectrum(runId, 0);
+  assert.ok(spec0.mz.length > 0);
+
+  const match = browserDemoEngine.analyzeFormulaAdducts(
+    "C8H10N4O2",
+    "[M+H]+",
+    runId,
+    0,
+    10
+  );
+  assert.equal(match.normalized_hill, "C8H10N4O2");
+  assert.ok(match.hrms_match);
+  assert.ok(match.hrms_match.isotope_cosine > 0.99);
+  assert.ok(match.hrms_match.total_peaks >= 3);
+  assert.ok(Array.isArray(match.hrms_match.peak_matches));
+  assert.equal(match.hrms_match.passed, true);
+
+  const withEic = browserDemoEngine.extractAndAddEic(runId, 195.0877, 10);
+  const eicCh = withEic.activeRun?.channels.find((c) => c.kind.type === "eic");
+  assert.ok(eicCh);
+  assert.ok(eicCh.x.length >= 3);
+  assert.ok(Math.max(...eicCh.y) > 0);
 });

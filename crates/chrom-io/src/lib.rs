@@ -8,6 +8,7 @@ pub mod error;
 pub mod legacy_res;
 pub mod limits;
 pub mod mzml_adapter;
+pub mod mzml_zstd;
 pub mod purification_zip;
 pub mod tabular_and_asm;
 pub mod vendor_detect;
@@ -22,8 +23,14 @@ pub use legacy_res::{
 };
 pub use limits::IoLimits;
 pub use mzml_adapter::{
-    MzmlAdapter, OsiIndexedMzmlAdapter, SyntheticMzmlChrom, build_synthetic_mzml,
+    EsiAdductIon, FormulaAdductReport, MsScanHeader, MsSpectrumView, MzmlAdapter,
+    OsiIndexedMzmlAdapter, SyntheticMzmlChrom, analyze_formula_and_match_spectrum,
+    build_synthetic_mzml,
 };
+pub use mzml_zstd::{
+    contains_zstd_cv_param, shuffle_bytes, transcode_zstd_mzml_if_needed, unshuffle_bytes,
+};
+pub use osi_ms_core::{HrmsMatchReport, IsotopePeakMatch};
 pub use purification_zip::{
     PurificationZipArchive, SyntheticZipCurve, SyntheticZipEncoding, SyntheticZipPurificationSpec,
     build_synthetic_purification_zip,

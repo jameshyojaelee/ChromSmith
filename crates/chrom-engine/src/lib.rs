@@ -15,10 +15,11 @@ pub mod pyramid;
 pub mod session;
 
 pub use demos::{
-    ChiralDemoBundle, DemoDatasetId, DemoDescriptor, PdaDemoBundle, PurificationDemoBundle,
-    SecStressDemoBundle, WlsDemoBundle, demo_chiral_rider_butterfly,
-    demo_his_sec_protein_purification, demo_igg_sec_6run_stress, demo_pda_coeluting_saturation,
-    demo_wls_6point_calibration, list_demos, load_demo_runs,
+    AnalyticalSequenceDemoBundle, ChiralDemoBundle, DemoDatasetId, DemoDescriptor, PdaDemoBundle,
+    PurificationDemoBundle, SecStressDemoBundle, WlsDemoBundle, default_analytical_sequence_bundle,
+    demo_chiral_rider_butterfly, demo_his_sec_protein_purification, demo_igg_sec_6run_stress,
+    demo_pda_coeluting_saturation, demo_pda_hrms_spectra, demo_wls_6point_calibration, list_demos,
+    load_demo_runs,
 };
 pub use error::ChromEngineError;
 pub use handoff::{
@@ -31,4 +32,4 @@ pub use manifest::{
     CHROMSMITH_CLI_PORT, CHROMSMITH_DESKTOP_PORT, CHROMSMITH_URI_SCHEME, osi_app_v2_manifest,
 };
 pub use pyramid::{MinMaxBucket, MinMaxPyramid, ViewportSample};
-pub use session::{ChromSession, SessionSnapshot};
+pub use session::{ChromSession, RunIntegrationReport, SessionSnapshot};

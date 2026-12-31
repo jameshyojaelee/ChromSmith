@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 
+use chrom_model::{ManualBaselineAnchor, ManualPeakMode, ManualPeakSpec, RunIntegrationOverrides};
 use serde::{Deserialize, Serialize};
 
 use crate::error::ChromDspError;
@@ -148,6 +149,10 @@ pub struct IntegratedPeak {
     pub resolution_vs_prev: Option<f64>,
     pub convention: MethodConvention,
     pub convention_badge: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub manual_edited: bool,
 }
 
 /// Complete peak integration report for a trace.
@@ -160,6 +165,62 @@ pub struct IntegrationSummary {
     pub warnings: Vec<String>,
 }
 
+/// Maximum iterations allowed for iterative baseline smoothers (`arPLS` / `AsLS`).
+pub const MAX_BASELINE_ITER: usize = 500;
+/// Maximum window length allowed for `RollingBall` morphological baselines.
+pub const MAX_ROLLING_BALL_WINDOW: usize = 50_000;
+
+/// Validate baseline estimator parameters to prevent non-finite math or CPU DoS.
+pub fn validate_baseline_method(method: BaselineMethod) -> Result<(), ChromDspError> {
+    match method {
+        BaselineMethod::ArPls {
+            lambda,
+            max_iter,
+            tol,
+        } => {
+            if !lambda.is_finite() || lambda <= 0.0 {
+                return Err(ChromDspError::InvalidInput(
+                    "arPLS lambda must be positive and finite".into(),
+                ));
+            }
+            if max_iter == 0 || max_iter > MAX_BASELINE_ITER {
+                return Err(ChromDspError::InvalidInput(format!(
+                    "arPLS max_iter ({max_iter}) must be in 1..={MAX_BASELINE_ITER}"
+                )));
+            }
+            if !tol.is_finite() || tol <= 0.0 {
+                return Err(ChromDspError::InvalidInput(
+                    "arPLS tol must be positive and finite".into(),
+                ));
+            }
+        }
+        BaselineMethod::AsLs {
+            lambda,
+            p,
+            max_iter,
+        } => {
+            if !lambda.is_finite() || lambda <= 0.0 || !(0.0 < p && p < 1.0) {
+                return Err(ChromDspError::InvalidInput(
+                    "AsLS requires finite lambda > 0 and 0 < p < 1".into(),
+                ));
+            }
+            if max_iter == 0 || max_iter > MAX_BASELINE_ITER {
+                return Err(ChromDspError::InvalidInput(format!(
+                    "AsLS max_iter ({max_iter}) must be in 1..={MAX_BASELINE_ITER}"
+                )));
+            }
+        }
+        BaselineMethod::RollingBall { window_points } => {
+            if !(3..=MAX_ROLLING_BALL_WINDOW).contains(&window_points) {
+                return Err(ChromDspError::InvalidInput(format!(
+                    "rolling_ball window_points ({window_points}) must be in 3..={MAX_ROLLING_BALL_WINDOW}"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Compute baseline estimate for `y` with optional boolean mask (`mask[i] == true` forces zero
 /// weight in `arPLS`/`AsLS`, bridging cleanly across void/excipient artifacts).
 pub fn compute_baseline(
@@ -167,6 +228,7 @@ pub fn compute_baseline(
     method: BaselineMethod,
     void_mask: Option<&[bool]>,
 ) -> Result<Vec<f64>, ChromDspError> {
+    validate_baseline_method(method)?;
     let n = y.len();
     if n < 4 {
         return Err(ChromDspError::InsufficientPoints(
@@ -1117,6 +1179,8 @@ pub fn detect_and_integrate_peaks(
             resolution_vs_prev,
             convention: config.convention,
             convention_badge: config.convention.badge().to_string(),
+            label: None,
+            manual_edited: false,
         });
     }
 
@@ -1127,6 +1191,515 @@ pub fn detect_and_integrate_peaks(
         peaks,
         warnings,
     })
+}
+
+/// Apply manual baseline anchor points `(x, y)` onto an automatic baseline curve `base`.
+///
+/// - With 0 anchors: returns `base.to_vec()`.
+/// - With 1 anchor `(ax, ay)`: linearly interpolates `(x[0], base[0]) -> (ax, ay) -> (x[last], base[last])`.
+/// - With `>= 2` anchors: linearly interpolates between consecutive sorted anchors inside
+///   `[first.x, last.x]`, preserving `base[i]` outside the manually anchored range.
+pub fn apply_manual_baseline_anchors(
+    x: &[f64],
+    base: &[f64],
+    anchors: &[ManualBaselineAnchor],
+) -> Result<Vec<f64>, ChromDspError> {
+    let n = x.len();
+    if n != base.len() || n < 2 {
+        return Err(ChromDspError::InsufficientPoints(
+            "apply_manual_baseline_anchors requires equal x/base length >= 2".into(),
+        ));
+    }
+    if anchors.len() > chrom_model::MAX_MANUAL_BASELINE_ANCHORS {
+        return Err(ChromDspError::InvalidInput(format!(
+            "baseline_anchors len {} exceeds maximum {}",
+            anchors.len(),
+            chrom_model::MAX_MANUAL_BASELINE_ANCHORS
+        )));
+    }
+    for i in 0..n {
+        if !x[i].is_finite() || !base[i].is_finite() {
+            return Err(ChromDspError::NonFiniteValue(format!("baseline[{i}]")));
+        }
+        if i > 0 && x[i] <= x[i - 1] {
+            return Err(ChromDspError::InvalidInput(format!(
+                "x-axis must be strictly increasing at index {i}"
+            )));
+        }
+    }
+    for (i, a) in anchors.iter().enumerate() {
+        if !a.x.is_finite() || !a.y.is_finite() {
+            return Err(ChromDspError::NonFiniteValue(format!(
+                "baseline_anchors[{i}]"
+            )));
+        }
+    }
+    if anchors.is_empty() {
+        return Ok(base.to_vec());
+    }
+
+    let mut sorted: Vec<ManualBaselineAnchor> = anchors.to_vec();
+    sorted.sort_by(|a, b| a.x.total_cmp(&b.x));
+    // Deduplicate identical/near-identical x anchors, keeping the last supplied y
+    let mut dedup: Vec<ManualBaselineAnchor> = Vec::with_capacity(sorted.len());
+    for a in sorted {
+        if let Some(last) = dedup.last_mut()
+            && (a.x - last.x).abs() <= 1e-12
+        {
+            last.y = a.y;
+            continue;
+        }
+        dedup.push(a);
+    }
+
+    if dedup.len() == 1 {
+        let a = dedup[0];
+        let mut pts_x = Vec::with_capacity(3);
+        let mut pts_y = Vec::with_capacity(3);
+        if a.x > x[0] + 1e-12 {
+            pts_x.push(x[0]);
+            pts_y.push(base[0]);
+        }
+        pts_x.push(a.x);
+        pts_y.push(a.y);
+        if a.x < x[n - 1] - 1e-12 {
+            pts_x.push(x[n - 1]);
+            pts_y.push(base[n - 1]);
+        }
+        if pts_x.len() == 1 {
+            return Ok(vec![a.y; n]);
+        }
+        let out = x
+            .iter()
+            .map(|&xv| linear_interp(&pts_x, &pts_y, xv))
+            .collect();
+        return Ok(out);
+    }
+
+    let ax: Vec<f64> = dedup.iter().map(|a| a.x).collect();
+    let ay: Vec<f64> = dedup.iter().map(|a| a.y).collect();
+    let lo_x = ax[0];
+    let hi_x = *ax.last().unwrap();
+
+    let mut out = base.to_vec();
+    for i in 0..n {
+        if x[i] >= lo_x - 1e-12 && x[i] <= hi_x + 1e-12 {
+            out[i] = linear_interp(&ax, &ay, x[i]);
+        }
+    }
+    Ok(out)
+}
+
+/// Integrate chromatographic peaks honoring manual baseline anchors and optional explicit
+/// peak boundaries, per-peak manual baselines, perpendicular drop, and exponential tangent skim.
+pub fn integrate_with_manual_overrides(
+    x: &[f64],
+    y_raw: &[f64],
+    auto_base: &[f64],
+    overrides: &RunIntegrationOverrides,
+    config: &PeakDetectionConfig,
+) -> Result<(Vec<f64>, IntegrationSummary), ChromDspError> {
+    let n = x.len();
+    if n != y_raw.len() || n != auto_base.len() || n < 5 {
+        return Err(ChromDspError::InsufficientPoints(
+            "integrate_with_manual_overrides requires equal x/y_raw/auto_base length >= 5".into(),
+        ));
+    }
+    for i in 0..n {
+        if !x[i].is_finite() || !y_raw[i].is_finite() || !auto_base[i].is_finite() {
+            return Err(ChromDspError::NonFiniteValue(format!("override_trace[{i}]")));
+        }
+        if i > 0 && x[i] <= x[i - 1] {
+            return Err(ChromDspError::InvalidInput(format!(
+                "x-axis must be strictly increasing at index {i}"
+            )));
+        }
+    }
+    overrides.validate_finite()?;
+
+    let eff_base = apply_manual_baseline_anchors(x, auto_base, &overrides.baseline_anchors)?;
+    let y_net_global: Vec<f64> = y_raw
+        .iter()
+        .zip(eff_base.iter())
+        .map(|(&y, &b)| (y - b).max(0.0))
+        .collect();
+
+    if overrides.peaks.is_empty() {
+        let summary = detect_and_integrate_peaks(x, &y_net_global, config)?;
+        return Ok((eff_base, summary));
+    }
+
+    let mut specs = overrides.peaks.clone();
+    specs.sort_by(|a, b| {
+        a.start_x
+            .total_cmp(&b.start_x)
+            .then_with(|| a.end_x.total_cmp(&b.end_x))
+    });
+
+    let mut warnings = Vec::new();
+    struct ResolvedSpec {
+        spec: ManualPeakSpec,
+        s_i: usize,
+        e_i: usize,
+        apex_i: usize,
+        local_x: Vec<f64>,
+        local_y: Vec<f64>,
+        perp_area: f64,
+    }
+
+    let mut resolved: Vec<ResolvedSpec> = Vec::with_capacity(specs.len());
+    for spec in specs {
+        let s_i = nearest_index(x, spec.start_x);
+        let e_i = nearest_index(x, spec.end_x);
+        if s_i >= e_i {
+            warnings.push(format!(
+                "Skipped manual peak '{}' with collapsed span [{:.4}, {:.4}]",
+                spec.id, spec.start_x, spec.end_x
+            ));
+            continue;
+        }
+        let use_local_line =
+            spec.start_y.is_some() || spec.end_y.is_some() || spec.mode == ManualPeakMode::ManualBaseline;
+        let y0 = spec.start_y.unwrap_or(eff_base[s_i]);
+        let y1 = spec.end_y.unwrap_or(eff_base[e_i]);
+        let span_x = (x[e_i] - x[s_i]).max(1e-12);
+
+        let mut local_x = Vec::with_capacity(e_i - s_i + 1);
+        let mut local_y = Vec::with_capacity(e_i - s_i + 1);
+        let mut apex_i = s_i;
+        let mut max_local = f64::NEG_INFINITY;
+        for i in s_i..=e_i {
+            let b_val = if use_local_line {
+                let frac = ((x[i] - x[s_i]) / span_x).clamp(0.0, 1.0);
+                y0 + frac * (y1 - y0)
+            } else {
+                eff_base[i]
+            };
+            let net = (y_raw[i] - b_val).max(0.0);
+            if net > max_local {
+                max_local = net;
+                apex_i = i;
+            }
+            local_x.push(x[i]);
+            local_y.push(net);
+        }
+        let perp_area = trapezoid_pos(&local_x, &local_y, 0, local_x.len() - 1);
+        resolved.push(ResolvedSpec {
+            spec,
+            s_i,
+            e_i,
+            apex_i,
+            local_x,
+            local_y,
+            perp_area,
+        });
+    }
+
+    if resolved.is_empty() {
+        warnings.push("No valid manual peak spans remained after snapping to trace grid.".into());
+        return Ok((
+            eff_base,
+            IntegrationSummary {
+                convention: config.convention,
+                convention_badge: config.convention.badge().to_string(),
+                total_area: 0.0,
+                peaks: Vec::new(),
+                warnings,
+            },
+        ));
+    }
+
+    let m = resolved.len();
+    let mut areas: Vec<f64> = resolved.iter().map(|r| r.perp_area).collect();
+    let mut modes = vec![SeparationMode::BaselineResolved; m];
+    let mut perp_drop_areas: Vec<Option<f64>> = vec![None; m];
+    let mut skim_curves: Vec<Vec<(f64, f64)>> = vec![Vec::new(); m];
+    let mut skim_recommended = vec![false; m];
+
+    for p in 0..m {
+        let touches_prev = p > 0 && resolved[p].s_i <= resolved[p - 1].e_i.saturating_add(1);
+        let touches_next = p + 1 < m && resolved[p].e_i.saturating_add(1) >= resolved[p + 1].s_i;
+        match resolved[p].spec.mode {
+            ManualPeakMode::BaselineResolved | ManualPeakMode::ManualBaseline => {
+                modes[p] = SeparationMode::BaselineResolved;
+            }
+            ManualPeakMode::PerpendicularDrop => {
+                modes[p] = SeparationMode::PerpendicularDrop;
+            }
+            ManualPeakMode::Auto => {
+                modes[p] = if touches_prev || touches_next {
+                    SeparationMode::PerpendicularDrop
+                } else {
+                    SeparationMode::BaselineResolved
+                };
+            }
+            ManualPeakMode::ExponentialTangentSkim => {
+                let s_i = resolved[p].s_i;
+                let e_i = resolved[p].e_i;
+                let (rider_area, parent_reclaimed, curve) =
+                    compute_exponential_tangent_skim(x, &y_net_global, s_i, e_i);
+                areas[p] = rider_area;
+                if p > 0 && resolved[p].s_i <= resolved[p - 1].e_i.saturating_add(2) {
+                    areas[p - 1] += parent_reclaimed;
+                }
+                modes[p] = SeparationMode::ExponentialTangentSkim;
+                perp_drop_areas[p] = Some(resolved[p].perp_area);
+                skim_curves[p] = curve;
+                skim_recommended[p] = true;
+            }
+        }
+    }
+
+    let total_area: f64 = areas.iter().sum();
+    let mut peaks = Vec::with_capacity(m);
+
+    for p in 0..m {
+        let r = &resolved[p];
+        let rt = x[r.apex_i];
+        let (meas_x, meas_y): (Vec<f64>, Vec<f64>) = if !skim_curves[p].is_empty() {
+            let mut mx = Vec::with_capacity(r.e_i - r.s_i + 1);
+            let mut my = Vec::with_capacity(r.e_i - r.s_i + 1);
+            for (k, i) in (r.s_i..=r.e_i).enumerate() {
+                let b_skim = skim_curves[p].get(k).map(|pt| pt.1).unwrap_or(0.0);
+                mx.push(x[i]);
+                my.push((y_net_global[i] - b_skim).max(0.0));
+            }
+            (mx, my)
+        } else {
+            (r.local_x.clone(), r.local_y.clone())
+        };
+        let local_apex = (r.apex_i - r.s_i).min(meas_y.len().saturating_sub(1));
+        let apex_h = meas_y.get(local_apex).copied().unwrap_or(0.0);
+
+        let (w50, _, _) = measure_width_at_fraction(&meas_x, &meas_y, local_apex, 0.50);
+        let (w10, a10, b10) = measure_width_at_fraction(&meas_x, &meas_y, local_apex, 0.10);
+        let (w05, a05, _) = measure_width_at_fraction(&meas_x, &meas_y, local_apex, 0.05);
+        let wb = measure_tangent_baseline_width(&meas_x, &meas_y, local_apex, w50);
+
+        let tailing_5pct = if a05 > 1e-12 { w05 / (2.0 * a05) } else { 1.0 };
+        let asym_10pct = if a10 > 1e-12 { b10 / a10 } else { 1.0 };
+
+        let n_plates = match config.convention {
+            MethodConvention::Usp621Harmonized => {
+                if w50 > 1e-12 {
+                    5.54 * (rt / w50).powi(2)
+                } else {
+                    0.0
+                }
+            }
+            MethodConvention::UspLegacyTangent => {
+                if wb > 1e-12 {
+                    16.0 * (rt / wb).powi(2)
+                } else {
+                    0.0
+                }
+            }
+            MethodConvention::FoleyDorseyEmg => {
+                if w10 > 1e-12 {
+                    41.7 * (rt / w10).powi(2) / (asym_10pct + 1.25)
+                } else {
+                    0.0
+                }
+            }
+        };
+
+        let resolution_vs_prev = if p > 0 {
+            let prev: &IntegratedPeak = &peaks[p - 1];
+            let dt = (rt - prev.retention_x).abs();
+            let rs = match config.convention {
+                MethodConvention::Usp621Harmonized | MethodConvention::FoleyDorseyEmg => {
+                    let denom = prev.width_half_height + w50;
+                    if denom > 1e-12 {
+                        1.18 * dt / denom
+                    } else {
+                        0.0
+                    }
+                }
+                MethodConvention::UspLegacyTangent => {
+                    let denom = prev.width_tangent_base + wb;
+                    if denom > 1e-12 {
+                        2.0 * dt / denom
+                    } else {
+                        0.0
+                    }
+                }
+            };
+            Some(rs)
+        } else {
+            None
+        };
+
+        let area_pct = if total_area > 1e-15 {
+            100.0 * areas[p] / total_area
+        } else {
+            0.0
+        };
+
+        peaks.push(IntegratedPeak {
+            index: p + 1,
+            retention_x: rt,
+            start_x: x[r.s_i],
+            end_x: x[r.e_i],
+            apex_height: apex_h,
+            area: areas[p],
+            area_percent: area_pct,
+            separation_mode: modes[p],
+            rider_skim_recommended: skim_recommended[p],
+            perp_drop_area: perp_drop_areas[p],
+            skim_curve: std::mem::take(&mut skim_curves[p]),
+            width_half_height: w50,
+            width_10pct: w10,
+            width_5pct: w05,
+            width_tangent_base: wb,
+            tailing_factor_5pct: tailing_5pct,
+            asymmetry_10pct: asym_10pct,
+            theoretical_plates_n: n_plates,
+            resolution_vs_prev,
+            convention: config.convention,
+            convention_badge: config.convention.badge().to_string(),
+            label: r.spec.label.clone(),
+            manual_edited: true,
+        });
+    }
+
+    Ok((
+        eff_base,
+        IntegrationSummary {
+            convention: config.convention,
+            convention_badge: config.convention.badge().to_string(),
+            total_area,
+            peaks,
+            warnings,
+        },
+    ))
+}
+
+/// Split an existing manual peak at `peak_index` into two adjacent perpendicular-drop peaks at `split_x`.
+pub fn split_manual_peak(
+    peaks: &[ManualPeakSpec],
+    peak_index: usize,
+    split_x: f64,
+) -> Result<Vec<ManualPeakSpec>, ChromDspError> {
+    if peak_index >= peaks.len() {
+        return Err(ChromDspError::InvalidInput(format!(
+            "peak_index {peak_index} out of bounds (len={})",
+            peaks.len()
+        )));
+    }
+    if !split_x.is_finite() {
+        return Err(ChromDspError::NonFiniteValue("split_x".into()));
+    }
+    let target = &peaks[peak_index];
+    if !(target.start_x < split_x && split_x < target.end_x) {
+        return Err(ChromDspError::InvalidInput(format!(
+            "split_x ({split_x}) must lie strictly inside peak span ({}, {})",
+            target.start_x, target.end_x
+        )));
+    }
+    let left = ManualPeakSpec {
+        id: format!("{}_a", target.id),
+        label: target.label.clone(),
+        start_x: target.start_x,
+        end_x: split_x,
+        start_y: target.start_y,
+        end_y: None,
+        mode: ManualPeakMode::PerpendicularDrop,
+    };
+    let right = ManualPeakSpec {
+        id: format!("{}_b", target.id),
+        label: None,
+        start_x: split_x,
+        end_x: target.end_x,
+        start_y: None,
+        end_y: target.end_y,
+        mode: ManualPeakMode::PerpendicularDrop,
+    };
+    let mut out = Vec::with_capacity(peaks.len() + 1);
+    out.extend_from_slice(&peaks[..peak_index]);
+    out.push(left);
+    out.push(right);
+    out.extend_from_slice(&peaks[peak_index + 1..]);
+    Ok(out)
+}
+
+/// Merge two adjacent manual peaks (`first_index`, `second_index`) into a single peak spanning
+/// `[min(start_x), max(end_x)]`.
+pub fn merge_manual_peaks(
+    peaks: &[ManualPeakSpec],
+    first_index: usize,
+    second_index: usize,
+) -> Result<Vec<ManualPeakSpec>, ChromDspError> {
+    if first_index >= peaks.len() || second_index >= peaks.len() {
+        return Err(ChromDspError::InvalidInput(format!(
+            "merge indices ({first_index}, {second_index}) out of bounds (len={})",
+            peaks.len()
+        )));
+    }
+    if first_index == second_index {
+        return Err(ChromDspError::InvalidInput(
+            "cannot merge a peak with itself".into(),
+        ));
+    }
+    let lo = first_index.min(second_index);
+    let hi = first_index.max(second_index);
+    if hi != lo + 1 {
+        return Err(ChromDspError::InvalidInput(format!(
+            "merge_manual_peaks requires adjacent indices, got ({first_index}, {second_index})"
+        )));
+    }
+    let a = &peaks[lo];
+    let b = &peaks[hi];
+    let merged = ManualPeakSpec {
+        id: format!("{}_merged", a.id),
+        label: a.label.clone().or_else(|| b.label.clone()),
+        start_x: a.start_x.min(b.start_x),
+        end_x: a.end_x.max(b.end_x),
+        start_y: if a.start_x <= b.start_x { a.start_y } else { b.start_y },
+        end_y: if b.end_x >= a.end_x { b.end_y } else { a.end_y },
+        mode: ManualPeakMode::Auto,
+    };
+    let mut out = Vec::with_capacity(peaks.len() - 1);
+    out.extend_from_slice(&peaks[..lo]);
+    out.push(merged);
+    out.extend_from_slice(&peaks[hi + 1..]);
+    Ok(out)
+}
+
+/// Convert an automatic [`IntegrationSummary`] into editable [`ManualPeakSpec`] entries.
+pub fn peaks_to_manual_specs(summary: &IntegrationSummary) -> Vec<ManualPeakSpec> {
+    summary
+        .peaks
+        .iter()
+        .map(|p| ManualPeakSpec {
+            id: format!("peak_{}", p.index),
+            label: p.label.clone(),
+            start_x: p.start_x,
+            end_x: p.end_x,
+            start_y: None,
+            end_y: None,
+            mode: match p.separation_mode {
+                SeparationMode::BaselineResolved => ManualPeakMode::BaselineResolved,
+                SeparationMode::PerpendicularDrop => ManualPeakMode::PerpendicularDrop,
+                SeparationMode::ExponentialTangentSkim => ManualPeakMode::ExponentialTangentSkim,
+            },
+        })
+        .collect()
+}
+
+fn nearest_index(x: &[f64], target: f64) -> usize {
+    if x.is_empty() {
+        return 0;
+    }
+    let pos = x.partition_point(|&v| v < target);
+    if pos == 0 {
+        0
+    } else if pos >= x.len() {
+        x.len() - 1
+    } else if (x[pos] - target).abs() < (target - x[pos - 1]).abs() {
+        pos
+    } else {
+        pos - 1
+    }
 }
 
 /// Compute exact Exponential Tangent Skim curve between valley index `v_idx` and rider end `r_end`.

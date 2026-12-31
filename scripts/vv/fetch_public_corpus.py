@@ -3,7 +3,7 @@
 
 Downloads strictly permissive (CC0 1.0, CC-BY-4.0, MIT, BSD-2/3-Clause, Apache-2.0)
 real public datasets across all supported ChromSmith input families into an out-of-repo
-cache directory (default: $CHROMSMITH_VV_DIR/cache) and updates
+cache directory (default: $CHROMSMITH_VV_DIR/cache or a temp directory outside the repo) and updates
 scripts/vv/datasets_manifest.json with verified sizes and SHA-256 hashes.
 """
 
@@ -14,9 +14,9 @@ import hashlib
 import io
 import json
 import os
-import tempfile
 import pathlib
 import sys
+import tempfile
 import zipfile
 from typing import Any
 
@@ -591,10 +591,16 @@ def sha256_bytes(data: bytes) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    default_vv_root = pathlib.Path(
+        os.environ.get(
+            "CHROMSMITH_VV_DIR",
+            str(pathlib.Path(tempfile.gettempdir()) / "chromsmith-vv"),
+        )
+    )
     parser.add_argument(
         "--cache-dir",
         type=pathlib.Path,
-        default=pathlib.Path(os.environ.get("CHROMSMITH_VV_DIR", str(pathlib.Path(tempfile.gettempdir()) / "chromsmith-vv"))) / "cache",
+        default=default_vv_root / "cache",
         help="Directory outside the git repo to store downloaded raw datasets.",
     )
     parser.add_argument(
