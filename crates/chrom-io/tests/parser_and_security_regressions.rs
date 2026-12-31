@@ -646,3 +646,45 @@ fn cfb_directory_cycle_returns_cycle_error_and_nrbf_bad_layout_rejected() {
     let run_multi = PurificationZipArchive::parse_bytes(&multi, &IoLimits::default()).unwrap();
     assert_eq!(run_multi.channels.len(), 2, "must extract curves from ALL <Chromatogram> XMLs");
 }
+
+#[test]
+fn cdf_non_leading_unlimited_dim_dos_rejected_fast() {
+    use std::time::Instant;
+
+    // Crafted 104-byte NetCDF-3 file with dim_ids = [0, 0] (unlimited dim in non-leading slot)
+    // and numrecs = 50_000_000: previously bypassed element cap and spun 4.4s+ in record loop.
+    let mut buf = Vec::new();
+    buf.extend_from_slice(b"CDF\x01");
+    buf.extend_from_slice(&50_000_000u32.to_be_bytes()); // numrecs
+    buf.extend_from_slice(&10u32.to_be_bytes()); // NC_DIMENSION
+    buf.extend_from_slice(&1u32.to_be_bytes()); // 1 dim
+    buf.extend_from_slice(&4u32.to_be_bytes());
+    buf.extend_from_slice(b"recs");
+    buf.extend_from_slice(&0u32.to_be_bytes()); // unlimited (len == 0)
+    buf.extend_from_slice(&0u32.to_be_bytes()); // gattrs absent
+    buf.extend_from_slice(&0u32.to_be_bytes());
+    buf.extend_from_slice(&11u32.to_be_bytes()); // NC_VARIABLE
+    buf.extend_from_slice(&1u32.to_be_bytes()); // 1 var
+    buf.extend_from_slice(&15u32.to_be_bytes()); // "ordinate_values"
+    buf.extend_from_slice(b"ordinate_values\0");
+    buf.extend_from_slice(&2u32.to_be_bytes()); // rank = 2
+    buf.extend_from_slice(&0u32.to_be_bytes()); // dim 0 (unlimited)
+    buf.extend_from_slice(&0u32.to_be_bytes()); // dim 0 again (INVALID non-leading unlimited!)
+    buf.extend_from_slice(&0u32.to_be_bytes()); // vattrs absent
+    buf.extend_from_slice(&0u32.to_be_bytes());
+    buf.extend_from_slice(&5u32.to_be_bytes()); // NC_FLOAT
+    buf.extend_from_slice(&0u32.to_be_bytes()); // vsize = 0
+    buf.extend_from_slice(&104u32.to_be_bytes()); // begin
+
+    let t0 = Instant::now();
+    let err = AndiChromCdf::parse_bytes(&buf, &IoLimits::default()).unwrap_err();
+    let elapsed_ms = t0.elapsed().as_millis();
+    assert!(
+        matches!(err, ChromIoError::InvalidNetCdf(_)),
+        "expected InvalidNetCdf, got {err:?}"
+    );
+    assert!(
+        elapsed_ms < 50,
+        "NetCDF-3 non-leading unlimited dim took {elapsed_ms} ms (>= 50 ms DoS threshold)"
+    );
+}

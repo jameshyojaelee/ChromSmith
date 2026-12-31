@@ -32,6 +32,36 @@ ALLOWED_LICENSES = {
     "Apache-2.0",
 }
 
+ALLOWED_PROVENANCE_KINDS = {
+    "instrument",
+    "open_synthetic_fixture",
+    "edge_negative",
+}
+
+OPEN_SYNTHETIC_FIXTURE_IDS = {
+    "fplc_zip_02_empty_curve",
+    "fplc_zip_03_multi_chrom",
+    "fplc_zip_04_multi_sample",
+    "fplc_zip_05_single_uv",
+    "csv_mit_sec_sample",
+    "csv_mit_hplc_inj01",
+}
+
+
+def resolve_provenance_kind(spec: dict[str, Any]) -> str:
+    kind = spec.get("provenance_kind")
+    if kind is None:
+        if spec["family"] == "edge_negative":
+            kind = "edge_negative"
+        elif spec["id"] in OPEN_SYNTHETIC_FIXTURE_IDS:
+            kind = "open_synthetic_fixture"
+        else:
+            kind = "instrument"
+    if kind not in ALLOWED_PROVENANCE_KINDS:
+        raise ValueError(f"Invalid provenance_kind {kind!r} on {spec['id']}")
+    return kind
+
+
 DATASET_SPECS: list[dict[str, Any]] = [
     # -------------------------------------------------------------------------
     # Family A: Real .mzML files (18 files)
@@ -628,9 +658,11 @@ def main() -> int:
                 continue
 
         digest = sha256_bytes(raw)
+        provenance_kind = resolve_provenance_kind(spec)
         entry = {
             "id": spec["id"],
             "family": spec["family"],
+            "provenance_kind": provenance_kind,
             "rel_path": spec["rel_path"],
             "url": spec["url"],
             "license": lic,

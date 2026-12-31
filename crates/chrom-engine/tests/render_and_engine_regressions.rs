@@ -95,6 +95,18 @@ fn svg_firewall_blocks_bypass_payloads_and_allows_benign_text() {
         r#"<svg><text id="a&NewLine;b">x</text></svg>"#,
         r##"<svg><g xlink:href="#local"></g></svg>"##,
         r#"<svg xmlns="http://evil.test/ns"></svg>"#,
+        // Phase 5 Adversarial Re-Review Findings:
+        // 8. Multi-byte UTF-8 char-boundary panic DoS in `validate_local_url_value`
+        "<svg><rect fill=\"\u{20ac}\u{20ac}url(#a)\"/></svg>",
+        "<svg><rect clip-path=\"\u{20ac}\u{20ac}url(#a)\"/></svg>",
+        r#"<svg><rect fill="ab&#x20ac;url(#a)"/></svg>"#,
+        // 9. CSS backslash-escaped external `url(...)` on `fill` and `stroke`
+        r#"<svg><rect fill="\75\72\6c('exfil.svg#g')"/></svg>"#,
+        r#"<svg><rect fill="\75\72\6c('\68\74\74\70\73\3a\2f\2f example.test/exfil.svg#g')"/></svg>"#,
+        r#"<svg><rect stroke="u\72l('\68\74\74\70\73\3a\2f\2f example.test/exfil.svg#g')"/></svg>"#,
+        r#"<svg><rect fill="&#x5c;75&#x5c;72&#x5c;6c('exfil.svg#g')"/></svg>"#,
+        // 10. Ill-formed spaced self-closing tag
+        r#"<svg><rect id="a" / ></svg>"#,
     ];
     for payload in malicious {
         let t0 = Instant::now();

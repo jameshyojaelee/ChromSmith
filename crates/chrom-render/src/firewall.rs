@@ -195,9 +195,9 @@ pub fn assert_svg_firewall_clean(svg: &str) -> Result<(), ChromRenderError> {
             ));
         }
 
-        let self_closing = trimmed.ends_with('/');
+        let self_closing = raw_inner.ends_with('/');
         let tag_body = if self_closing {
-            trimmed[..trimmed.len() - 1].trim_end()
+            raw_inner[..raw_inner.len() - 1].trim_end()
         } else {
             trimmed
         };
@@ -312,13 +312,22 @@ fn validate_local_url_value(raw_key: &str, decoded: &str) -> Result<(), ChromRen
             "malformed url(...) in '{raw_key}' attribute"
         )));
     }
-    let prefix = &trimmed[..4];
-    if !prefix.eq_ignore_ascii_case("url(") || !trimmed.ends_with(')') {
+    let Some(prefix) = trimmed.as_bytes().get(..4) else {
+        return Err(ChromRenderError::SvgFirewallViolation(format!(
+            "malformed url(...) in '{raw_key}' attribute"
+        )));
+    };
+    if !prefix.eq_ignore_ascii_case(b"url(") || !trimmed.ends_with(')') {
         return Err(ChromRenderError::SvgFirewallViolation(format!(
             "non-canonical url(...) value in '{raw_key}' attribute"
         )));
     }
-    let mut inner = trimmed[4..trimmed.len() - 1].trim();
+    let Some(raw_inner) = trimmed.get(4..trimmed.len() - 1) else {
+        return Err(ChromRenderError::SvgFirewallViolation(format!(
+            "malformed url(...) body in '{raw_key}' attribute"
+        )));
+    };
+    let mut inner = raw_inner.trim();
     if (inner.starts_with('"') && inner.ends_with('"') && inner.len() >= 2)
         || (inner.starts_with('\'') && inner.ends_with('\'') && inner.len() >= 2)
     {
@@ -335,6 +344,64 @@ fn validate_local_url_value(raw_key: &str, decoded: &str) -> Result<(), ChromRen
         )));
     }
     Ok(())
+}
+
+/// Strictly validate CSS-parsed paint attributes (`fill`, `stroke`) against a static allowlist:
+/// `none`, `currentColor`, ASCII named colors, `#hex` (3/4/6/8 hex digits), numeric
+/// `rgb()`/`rgba()`/`hsl()`/`hsla()`, or validated local `url(#local-id)`.
+/// Rejects CSS backslash escapes (`\`), CSS comments (`/*`), and any external/arbitrary functions.
+fn validate_static_paint_value(raw_key: &str, decoded: &str) -> Result<(), ChromRenderError> {
+    let trimmed = decoded.trim();
+    if trimmed.is_empty() || trimmed.contains('\\') || trimmed.contains("/*") {
+        return Err(ChromRenderError::SvgFirewallViolation(format!(
+            "forbidden CSS escape, comment, or empty value in '{raw_key}' attribute"
+        )));
+    }
+    if trimmed.eq_ignore_ascii_case("none")
+        || trimmed.eq_ignore_ascii_case("currentcolor")
+        || trimmed.eq_ignore_ascii_case("transparent")
+    {
+        return Ok(());
+    }
+    if let Some(hex) = trimmed.strip_prefix('#') {
+        if matches!(hex.len(), 3 | 4 | 6 | 8) && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Ok(());
+        }
+        return Err(ChromRenderError::SvgFirewallViolation(format!(
+            "invalid hex paint color '{trimmed}' in '{raw_key}' attribute"
+        )));
+    }
+    if (3..=24).contains(&trimmed.len()) && trimmed.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return Ok(());
+    }
+    if trimmed
+        .as_bytes()
+        .get(..4)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"url("))
+    {
+        return validate_local_url_value(raw_key, trimmed);
+    }
+    if let Some(open) = trimmed.find('(')
+        && trimmed.ends_with(')')
+    {
+        let func = trimmed[..open].trim();
+        let args = &trimmed[open + 1..trimmed.len() - 1];
+        if (func.eq_ignore_ascii_case("rgb")
+            || func.eq_ignore_ascii_case("rgba")
+            || func.eq_ignore_ascii_case("hsl")
+            || func.eq_ignore_ascii_case("hsla"))
+            && !args.is_empty()
+            && args.bytes().all(|b| {
+                b.is_ascii_digit()
+                    || matches!(b, b'.' | b',' | b'%' | b'/' | b'+' | b'-' | b' ' | b'\t')
+            })
+        {
+            return Ok(());
+        }
+    }
+    Err(ChromRenderError::SvgFirewallViolation(format!(
+        "paint attribute '{raw_key}' value '{trimmed}' rejected by static paint allowlist"
+    )))
 }
 
 fn validate_tag_attributes(tag_lower: &str, attr_str: &str) -> Result<(), ChromRenderError> {
@@ -436,12 +503,22 @@ fn validate_tag_attributes(tag_lower: &str, attr_str: &str) -> Result<(), ChromR
             .collect::<String>()
             .to_ascii_lowercase();
 
-        // Restrict `url(...)` values on paint/clip/mask/filter (and any other attribute) strictly to `url(#local-id)`
+        // Block CSS backslash escapes and CSS comments in all CSS-parsed presentation attributes
+        if val_decoded.contains('\\') || val_decoded.contains("/*") {
+            return Err(ChromRenderError::SvgFirewallViolation(format!(
+                "forbidden CSS escape or comment in '{raw_key}' attribute"
+            )));
+        }
+
+        // Strict static paint allowlist for `fill` and `stroke`
+        if matches!(key_lower.as_str(), "fill" | "stroke") {
+            validate_static_paint_value(raw_key, &val_decoded)?;
+            continue;
+        }
+
+        // Restrict `url(...)` values on clip/mask/filter (and block on any other attribute)
         if val_compact.contains("url(") {
-            if !matches!(
-                key_lower.as_str(),
-                "fill" | "stroke" | "clip-path" | "mask" | "filter"
-            ) {
+            if !matches!(key_lower.as_str(), "clip-path" | "mask" | "filter") {
                 return Err(ChromRenderError::SvgFirewallViolation(format!(
                     "url(...) is forbidden in '{raw_key}' attribute"
                 )));

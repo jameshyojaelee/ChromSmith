@@ -166,11 +166,18 @@ impl AndiChromCdf {
                     )));
                 }
                 let mut dim_ids = Vec::with_capacity(n_vdims);
-                for _ in 0..n_vdims {
+                for dim_pos in 0..n_vdims {
                     let did = read_u32_be(bytes, &mut cur)? as usize;
                     if did >= dims.len() {
                         return Err(ChromIoError::InvalidNetCdf(format!(
                             "variable '{name}' references out-of-range dim {did}"
+                        )));
+                    }
+                    // Per NetCDF-3 spec, only the leading dimension (dim_pos == 0) may be unlimited (len == 0)
+                    if dim_pos > 0 && dims[did].1 == 0 {
+                        return Err(ChromIoError::InvalidNetCdf(format!(
+                            "variable '{name}' has unlimited dimension '{}' at non-leading position {dim_pos}",
+                            dims[did].0
                         )));
                     }
                     dim_ids.push(did);
@@ -762,6 +769,12 @@ fn read_var_f64_vec(
         let mut per_rec_elems: usize = 1;
         for &did in &var.dim_ids[1..] {
             let dlen = ctx.dims[did].1 as usize;
+            if dlen == 0 {
+                return Err(ChromIoError::InvalidNetCdf(format!(
+                    "record variable '{}' has invalid non-leading unlimited dimension",
+                    var.name
+                )));
+            }
             per_rec_elems = per_rec_elems
                 .checked_mul(dlen)
                 .ok_or_else(|| ChromIoError::InvalidNetCdf("dimension product overflow".into()))?;
@@ -769,6 +782,9 @@ fn read_var_f64_vec(
         let total_elems = n_recs
             .checked_mul(per_rec_elems)
             .ok_or_else(|| ChromIoError::InvalidNetCdf("record element count overflow".into()))?;
+        if total_elems == 0 {
+            return Ok(Vec::new());
+        }
         if total_elems > max_elements {
             return Err(ChromIoError::DecompressionBomb(format!(
                 "NetCDF record variable '{}' element count {total_elems} exceeds limit {max_elements}",

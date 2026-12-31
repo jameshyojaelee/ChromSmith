@@ -19,9 +19,9 @@ pub struct PdaHomogeneityResult {
     pub max_absorbance_au: f64,
     /// True whenever `max_absorbance_au > 1.2 AU` (Beer-Lambert saturation / nonlinearity zone).
     pub saturation_guard_triggered: bool,
-    /// Minimum cosine similarity across slices above 10% apex height (`0..=1`).
+    /// Minimum cosine similarity across slices above 10% apex height (`-1..=1`).
     pub min_similarity: f64,
-    /// Mean cosine similarity across peak slices (`0..=1`).
+    /// Mean cosine similarity across peak slices (`-1..=1`).
     pub mean_similarity: f64,
     /// Maximum spectral angle in degrees (`0..=180`) for signed baseline-subtracted spectra.
     pub max_spectral_angle_deg: f64,
