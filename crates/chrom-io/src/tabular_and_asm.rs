@@ -412,6 +412,7 @@ pub fn parse_tabular_chromatogram(
             ..SampleMetadata::default()
         },
         posture_notice: POSTURE_NOTICE.to_string(),
+        integration_overrides: None,
     };
     run.validate_finite()?;
     Ok(run)
@@ -666,6 +667,7 @@ fn try_parse_ragged_fplc_export(
             ..SampleMetadata::default()
         },
         posture_notice: POSTURE_NOTICE.to_string(),
+        integration_overrides: None,
     };
     run.validate_finite()?;
     Ok(Some(run))
@@ -1035,6 +1037,7 @@ pub fn parse_allotrope_asm(bytes: &[u8], limits: &IoLimits) -> Result<ChromRun, 
             ..SampleMetadata::default()
         },
         posture_notice: POSTURE_NOTICE.to_string(),
+        integration_overrides: None,
     };
     run.validate_finite()?;
     Ok(run)

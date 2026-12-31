@@ -1,31 +1,27 @@
 {
   "schema_version": "chromsmith-public-vv-verdict.v3",
-  "generated_at_utc": "2026-12-31T04:26:04.327162+00:00",
+  "generated_at_utc": "2026-12-31T06:01:07.984098+00:00",
   "corpus_summary": {
     "total_files": 54,
     "unique_sha256_count": 54,
     "positive_chromatography_files": 49,
-    "positive_passed": 47,
-    "positive_parity_verified": 47,
+    "positive_passed": 48,
+    "positive_parity_verified": 48,
     "authentic_instrument_files": 43,
-    "authentic_instrument_passed": 41,
-    "authentic_instrument_parity_verified": 41,
+    "authentic_instrument_passed": 42,
+    "authentic_instrument_parity_verified": 42,
     "open_synthetic_fixture_files": 6,
     "open_synthetic_fixture_passed": 6,
     "negative_edge_files": 5,
     "negative_rejected_cleanly": 5,
-    "total_positive_series_compared": 175,
+    "total_positive_series_compared": 176,
     "vacuous_positive_passes": 0,
     "total_panics": 0,
     "total_nan_inf_violations": 0,
     "total_corpus_mib": 126.84,
-    "parse_all_files_wall_seconds": 1.829,
-    "child_peak_rss_mib": 138.71,
+    "parse_all_files_wall_seconds": 2.422,
+    "child_peak_rss_mib": 138.63,
     "known_honest_codec_gaps": [
-      {
-        "id": "mzml_pwiz_zstd",
-        "reason": "Zstandard mzML binaryDataArray compression (MS:1003780) is not yet implemented in upstream osi-ms-core; returns structured InvalidXml error with 0 panics."
-      },
       {
         "id": "mzml_openms_indexed_2_broken",
         "reason": "Intentionally empty <run></run> fixture with bogus indexListOffset; returns structured MissingRequiredSeries error with 0 panics."
@@ -44,10 +40,10 @@
       },
       "phase2_after": {
         "total": 18,
-        "rust_ok": 16,
-        "parity_ok": 16,
+        "rust_ok": 17,
+        "parity_ok": 17,
         "panics": 0,
-        "series_compared": 40
+        "series_compared": 41
       }
     },
     "andi_cdf": {
@@ -175,19 +171,21 @@
       "source": "ProteoWizard/pwiz",
       "size_bytes": 10720,
       "sha256": "c2f653410b82ce8bf418f3760ab99c1fc18a491cec83b82df547f6963b393d2c",
-      "rust_ok": false,
+      "rust_ok": true,
       "panicked": false,
-      "n_channels": 0,
-      "channel_kinds": [],
+      "n_channels": 1,
+      "channel_kinds": [
+        "Tic"
+      ],
       "n_fractions": 0,
       "n_events": 0,
       "peak_count": null,
       "pda_shapes": [],
       "pda_intensity_units": [],
-      "rust_error": "invalid XML document: missing or invalid parameter unsupported binaryDataArray compression scheme in mzml",
-      "compared": 0,
-      "parity_ok": false,
-      "parity_detail": "invalid XML document: missing or invalid parameter unsupported binaryDataArray compression scheme in mzml"
+      "rust_error": null,
+      "compared": 1,
+      "parity_ok": true,
+      "parity_detail": "ch=1 (Tic), max_i_sum_rel_diff=0.00e+00"
     },
     {
       "id": "mzml_openms_uv_vis_pda",
@@ -1756,5 +1754,52 @@
         "window_start_min": 1.0
       }
     }
-  ]
+  ],
+  "ms_and_zstd_oracle": {
+    "zstd_pwiz_io": {
+      "file": "mzml/pwiz_zstd_io.mzML",
+      "n_points": 1006,
+      "mz_strictly_monotonic": true,
+      "all_finite": true,
+      "max_abs_diff_mz": 0.0,
+      "max_abs_diff_intensity": 0.0,
+      "passed": true
+    },
+    "real_ms_scan_and_eic": [
+      {
+        "id": "mzml_pwiz_small_1_1",
+        "ms1_count_rust": 14,
+        "ms1_count_py": 14,
+        "ms2_count_rust": 34,
+        "ms2_count_py": 34,
+        "ms1_total_peaks": 19914,
+        "ms1_int_sum_rel_diff": 0.0,
+        "ms2_precursor_mz": 810.79,
+        "ms2_collision_energy_ev": 35.0,
+        "eic_mz": 810.4153,
+        "eic_ppm": 25.0,
+        "eic_n_points_rust": 14,
+        "eic_n_points_py": 14,
+        "eic_y_sum_rel_diff": 0.0,
+        "passed": true
+      },
+      {
+        "id": "mzml_zenodo_microalgae_lcms",
+        "ms1_count_rust": 904,
+        "ms1_count_py": 904,
+        "ms2_count_rust": 269,
+        "ms2_count_py": 269,
+        "ms1_total_peaks": 40,
+        "ms1_int_sum_rel_diff": 0.0,
+        "ms2_precursor_mz": 157.029266357422,
+        "ms2_collision_energy_ev": 30.0,
+        "eic_mz": 123.0792,
+        "eic_ppm": 20.0,
+        "eic_n_points_rust": 904,
+        "eic_n_points_py": 904,
+        "eic_y_sum_rel_diff": 0.0,
+        "passed": true
+      }
+    ]
+  }
 }

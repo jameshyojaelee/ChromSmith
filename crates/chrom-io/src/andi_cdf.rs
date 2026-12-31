@@ -397,6 +397,7 @@ impl AndiChromCdf {
                     ..SampleMetadata::default()
                 },
                 posture_notice: POSTURE_NOTICE.to_string(),
+                integration_overrides: None,
             };
             run.validate_finite()?;
 
@@ -501,6 +502,7 @@ impl AndiChromCdf {
                     ..SampleMetadata::default()
                 },
                 posture_notice: POSTURE_NOTICE.to_string(),
+                integration_overrides: None,
             };
             run.validate_finite()?;
 

@@ -1,6 +1,7 @@
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use base64::Engine as _;
@@ -12,11 +13,19 @@ use chrom_model::{
 use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
-use osi_ms_core::{ChromatogramKind, ChromatogramTrace, IndexedMzmlReader, MsCoreError};
+use osi_ms_core::{
+    ChromatogramKind, ChromatogramTrace, ELECTRON_MASS_DA, Element, ElementalFormula,
+    EsiChargeState, HrmsMatchReport, IndexedMzmlReader, MsCoreError, MsSpectrum, PROTON_MASS_DA,
+    Polarity, SODIUM_ION_MASS_DA, SpectrumRepresentation, average_molecular_weight,
+    exact_monoisotopic_mass, format_formula_hill, isotope_envelope_to_mzml_pairs,
+    match_hrms_isotope_envelope, parse_formula, simulate_isotope_envelope,
+};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::error::ChromIoError;
 use crate::limits::IoLimits;
+use crate::mzml_zstd::{contains_zstd_cv_param, transcode_zstd_mzml_if_needed};
 
 /// Clean `.mzML` adapter boundary for ChromSmith, backed by `osi_ms_core::IndexedMzmlReader`.
 pub trait MzmlAdapter {
@@ -53,8 +62,67 @@ enum PdaFallbackSource<'a> {
     FilePath(&'a Path),
 }
 
+/// Lightweight MS1/MS2 scan header metadata indexed without decoding binary peak arrays.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MsScanHeader {
+    pub index: usize,
+    pub id: String,
+    pub ms_level: u8,
+    pub retention_time_min: f64,
+    pub polarity: String,
+    pub representation: String,
+    pub tic: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_peak_mz: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_peak_intensity: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precursor_mz: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolation_window_target_mz: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collision_energy_ev: Option<f64>,
+}
+
+/// Decoded MS1 or MS2 spectrum with optional top-N intensity truncation for UI rendering.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MsSpectrumView {
+    pub header: MsScanHeader,
+    pub mz: Vec<f64>,
+    pub intensities: Vec<f64>,
+    pub total_peaks: usize,
+    pub truncated: bool,
+}
+
+/// Theoretical ESI+ / ESI- adduct ion derived from a neutral molecular formula.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EsiAdductIon {
+    pub name: String,
+    pub polarity: String,
+    pub charge: i8,
+    pub theoretical_mz: f64,
+    pub formula: String,
+}
+
+/// Exact-mass, ESI adduct table, theoretical isotope envelope (M0..M+4), and optional live
+/// HRMS isotope match against an observed MS spectrum.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FormulaAdductReport {
+    pub input_formula: String,
+    pub normalized_hill: String,
+    pub exact_monoisotopic_mass: f64,
+    pub average_mw: f64,
+    pub adducts: Vec<EsiAdductIon>,
+    pub isotope_envelope: Vec<(f64, f64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched_adduct: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hrms_match: Option<HrmsMatchReport>,
+}
+
 impl OsiIndexedMzmlAdapter {
     /// Parse an in-memory `.mzML` / `<indexedmzML>` buffer via `osi_ms_core::IndexedMzmlReader`,
+    /// transparently transcoding Zstandard (`MS:1003780..1003785`) arrays when present,
     /// optionally extracting additional EIC traces `(target_mz, ppm_tol)` from MS1 scans and
     /// importing any 3D PDA matrix (`MS:1000806` or `MS:1000804`/`MS:1000617`).
     pub fn parse_bytes_with_eics(
@@ -71,12 +139,15 @@ impl OsiIndexedMzmlAdapter {
             )));
         }
         let raw_sha256 = sha256_hex(bytes);
-        let first_attempt = IndexedMzmlReader::new(Cursor::new(bytes))
+        let transcoded = transcode_zstd_mzml_if_needed(bytes, limits)?;
+        let active_bytes: &[u8] = transcoded.as_deref().unwrap_or(bytes);
+
+        let first_attempt = IndexedMzmlReader::new(Cursor::new(active_bytes))
             .map_err(map_ms_core_err)
             .and_then(|idx| {
                 build_run_from_indexed_reader(
                     idx,
-                    PdaFallbackSource::Bytes(bytes),
+                    PdaFallbackSource::Bytes(active_bytes),
                     raw_sha256.clone(),
                     eic_targets,
                     limits,
@@ -86,7 +157,7 @@ impl OsiIndexedMzmlAdapter {
         match first_attempt {
             Ok(run) => Ok(run),
             Err(err) if is_broken_index_error(&err) => {
-                if let Some(stripped) = strip_indexed_mzml_wrapper(bytes) {
+                if let Some(stripped) = strip_indexed_mzml_wrapper(active_bytes) {
                     let idx = IndexedMzmlReader::new(Cursor::new(stripped))
                         .map_err(map_ms_core_err)?;
                     build_run_from_indexed_reader(
@@ -105,7 +176,8 @@ impl OsiIndexedMzmlAdapter {
     }
 
     /// Lazily stream an `.mzML` / `<indexedmzML>` file directly from disk using
-    /// `osi_ms_core::IndexedMzmlReader::open` without loading the entire file into RAM.
+    /// `osi_ms_core::IndexedMzmlReader::open` without loading the entire file into RAM
+    /// (falling back to bounded in-memory Zstandard transcoding only when `MS:100378*` is detected).
     /// Computes SHA-256 provenance in bounded 64 KiB streaming chunks.
     pub fn parse_file(
         &self,
@@ -115,7 +187,18 @@ impl OsiIndexedMzmlAdapter {
     ) -> Result<ChromRun, ChromIoError> {
         let meta = std::fs::metadata(path).map_err(ChromIoError::Io)?;
         let file_len = meta.len();
-        let raw_sha256 = stream_file_sha256(path)?;
+        let (raw_sha256, has_zstd) = stream_file_sha256_and_detect_zstd(path)?;
+
+        if has_zstd {
+            if file_len > limits.max_file_bytes as u64 {
+                return Err(ChromIoError::DecompressionBomb(format!(
+                    "Zstd mzML size {file_len} exceeds max_file_bytes {}",
+                    limits.max_file_bytes
+                )));
+            }
+            let raw = std::fs::read(path).map_err(ChromIoError::Io)?;
+            return self.parse_bytes_with_eics(&raw, eic_targets, limits);
+        }
 
         let first_attempt = IndexedMzmlReader::open(path)
             .map_err(map_ms_core_err)
@@ -163,6 +246,1041 @@ impl OsiIndexedMzmlAdapter {
         let idx = IndexedMzmlReader::new(reader).map_err(map_ms_core_err)?;
         build_run_from_indexed_reader(idx, PdaFallbackSource::None, raw_sha256, eic_targets, limits)
     }
+
+    /// Fast bounded XML streaming scan-header indexer for `.mzML` files on disk.
+    /// Skips decoding `<binary>` base64/zlib payloads and skips PDA spectra (`MS:1000804`/`MS:1000806`).
+    pub fn list_ms_scans_from_file(
+        &self,
+        path: &Path,
+        limits: &IoLimits,
+    ) -> Result<Vec<MsScanHeader>, ChromIoError> {
+        let file = File::open(path).map_err(ChromIoError::Io)?;
+        let reader = BufReader::with_capacity(64 * 1024, file);
+        list_ms_scans_from_bufread(reader, limits)
+    }
+
+    /// Fast bounded XML streaming scan-header indexer for in-memory `.mzML` bytes.
+    /// Skips decoding `<binary>` base64/zlib payloads and skips PDA spectra (`MS:1000804`/`MS:1000806`).
+    pub fn list_ms_scans_from_bytes(
+        &self,
+        bytes: &[u8],
+        limits: &IoLimits,
+    ) -> Result<Vec<MsScanHeader>, ChromIoError> {
+        if bytes.len() > limits.max_file_bytes {
+            return Err(ChromIoError::DecompressionBomb(format!(
+                "mzML size {} exceeds max_file_bytes {}",
+                bytes.len(),
+                limits.max_file_bytes
+            )));
+        }
+        let reader = BufReader::new(Cursor::new(bytes));
+        list_ms_scans_from_bufread(reader, limits)
+    }
+
+    /// Decode a single MS1 or MS2 spectrum by 0-based `<spectrum>` index from a file on disk,
+    /// supporting Zstandard transcoding, broken-index stripping fallback, precursor isolation
+    /// target / collision energy extraction, and top-`max_peaks` truncation.
+    pub fn read_ms_spectrum_from_file(
+        &self,
+        path: &Path,
+        scan_index: usize,
+        max_peaks: usize,
+        limits: &IoLimits,
+    ) -> Result<MsSpectrumView, ChromIoError> {
+        let meta = std::fs::metadata(path).map_err(ChromIoError::Io)?;
+        let file_len = meta.len();
+        let has_zstd = file_contains_zstd(path)?;
+        if has_zstd {
+            if file_len > limits.max_file_bytes as u64 {
+                return Err(ChromIoError::DecompressionBomb(format!(
+                    "Zstd mzML size {file_len} exceeds max_file_bytes {}",
+                    limits.max_file_bytes
+                )));
+            }
+            let bytes = std::fs::read(path).map_err(ChromIoError::Io)?;
+            return self.read_ms_spectrum_from_bytes(&bytes, scan_index, max_peaks, limits);
+        }
+
+        let first = IndexedMzmlReader::open(path)
+            .map_err(map_ms_core_err)
+            .and_then(|mut idx| idx.read_spectrum_by_index(scan_index).map_err(map_ms_core_err));
+
+        let spec = match first {
+            Ok(s) => s,
+            Err(err) if is_broken_index_error(&err) && file_len <= limits.max_file_bytes as u64 => {
+                let bytes = std::fs::read(path).map_err(ChromIoError::Io)?;
+                if let Some(stripped) = strip_indexed_mzml_wrapper(&bytes) {
+                    let mut idx =
+                        IndexedMzmlReader::new(Cursor::new(stripped)).map_err(map_ms_core_err)?;
+                    idx.read_spectrum_by_index(scan_index)
+                        .map_err(map_ms_core_err)?
+                } else {
+                    return Err(err);
+                }
+            }
+            Err(err) => return Err(err),
+        };
+
+        let (iso_mz, ce_ev) = if spec.ms_level >= 2 || spec.precursor_mz.is_some() {
+            extract_ms2_extras_from_file(path, scan_index).unwrap_or((None, None))
+        } else {
+            (None, None)
+        };
+
+        build_spectrum_view(spec, scan_index, iso_mz, ce_ev, max_peaks)
+    }
+
+    /// Decode a single MS1 or MS2 spectrum by 0-based `<spectrum>` index from in-memory bytes,
+    /// supporting Zstandard transcoding, broken-index stripping fallback, precursor isolation
+    /// target / collision energy extraction, and top-`max_peaks` truncation.
+    pub fn read_ms_spectrum_from_bytes(
+        &self,
+        bytes: &[u8],
+        scan_index: usize,
+        max_peaks: usize,
+        limits: &IoLimits,
+    ) -> Result<MsSpectrumView, ChromIoError> {
+        if bytes.len() > limits.max_file_bytes {
+            return Err(ChromIoError::DecompressionBomb(format!(
+                "mzML size {} exceeds max_file_bytes {}",
+                bytes.len(),
+                limits.max_file_bytes
+            )));
+        }
+        let transcoded = transcode_zstd_mzml_if_needed(bytes, limits)?;
+        let active: &[u8] = transcoded.as_deref().unwrap_or(bytes);
+
+        let first = IndexedMzmlReader::new(Cursor::new(active))
+            .map_err(map_ms_core_err)
+            .and_then(|mut idx| idx.read_spectrum_by_index(scan_index).map_err(map_ms_core_err));
+
+        let spec = match first {
+            Ok(s) => s,
+            Err(err) if is_broken_index_error(&err) => {
+                if let Some(stripped) = strip_indexed_mzml_wrapper(active) {
+                    let mut idx =
+                        IndexedMzmlReader::new(Cursor::new(stripped)).map_err(map_ms_core_err)?;
+                    idx.read_spectrum_by_index(scan_index)
+                        .map_err(map_ms_core_err)?
+                } else {
+                    return Err(err);
+                }
+            }
+            Err(err) => return Err(err),
+        };
+
+        let (iso_mz, ce_ev) = if spec.ms_level >= 2 || spec.precursor_mz.is_some() {
+            extract_ms2_extras_from_bufread(BufReader::new(Cursor::new(active)), scan_index)
+                .unwrap_or((None, None))
+        } else {
+            (None, None)
+        };
+
+        build_spectrum_view(spec, scan_index, iso_mz, ce_ev, max_peaks)
+    }
+
+    /// Dynamically extract an MS1 Extracted Ion Chromatogram (EIC) at `target_mz +/- ppm_tol`
+    /// from an `.mzML` file on disk (supporting Zstandard transcoding and broken-index fallback).
+    pub fn extract_eic_channel_from_file(
+        &self,
+        path: &Path,
+        target_mz: f64,
+        ppm_tol: f64,
+        limits: &IoLimits,
+    ) -> Result<ChromChannel, ChromIoError> {
+        validate_eic_params(target_mz, ppm_tol)?;
+        let meta = std::fs::metadata(path).map_err(ChromIoError::Io)?;
+        let file_len = meta.len();
+        if file_contains_zstd(path)? {
+            if file_len > limits.max_file_bytes as u64 {
+                return Err(ChromIoError::DecompressionBomb(format!(
+                    "Zstd mzML size {file_len} exceeds max_file_bytes {}",
+                    limits.max_file_bytes
+                )));
+            }
+            let bytes = std::fs::read(path).map_err(ChromIoError::Io)?;
+            return self.extract_eic_channel_from_bytes(&bytes, target_mz, ppm_tol, limits);
+        }
+
+        let first = IndexedMzmlReader::open(path)
+            .map_err(map_ms_core_err)
+            .and_then(|mut idx| match idx.extract_eic(target_mz, ppm_tol) {
+                Ok(t) => Ok((t.rt_min, t.intensities)),
+                Err(e) if is_mixed_pda_eic_error(&e) => {
+                    let scans = self.list_ms_scans_from_file(path, limits)?;
+                    extract_eic_for_ms1_scans(&mut idx, &scans, target_mz, ppm_tol, limits)
+                }
+                Err(e) => Err(map_ms_core_err(e)),
+            });
+
+        let (rt_min, intensities) = match first {
+            Ok(pair) => pair,
+            Err(err) if is_broken_index_error(&err) && file_len <= limits.max_file_bytes as u64 => {
+                let bytes = std::fs::read(path).map_err(ChromIoError::Io)?;
+                if let Some(stripped) = strip_indexed_mzml_wrapper(&bytes) {
+                    let mut idx =
+                        IndexedMzmlReader::new(Cursor::new(stripped)).map_err(map_ms_core_err)?;
+                    match idx.extract_eic(target_mz, ppm_tol) {
+                        Ok(t) => (t.rt_min, t.intensities),
+                        Err(e) if is_mixed_pda_eic_error(&e) => {
+                            let scans = self.list_ms_scans_from_bytes(stripped, limits)?;
+                            extract_eic_for_ms1_scans(&mut idx, &scans, target_mz, ppm_tol, limits)?
+                        }
+                        Err(e) => return Err(map_ms_core_err(e)),
+                    }
+                } else {
+                    return Err(err);
+                }
+            }
+            Err(err) => return Err(err),
+        };
+
+        eic_pairs_to_channel(rt_min, intensities, target_mz, ppm_tol, limits)
+    }
+
+    /// Dynamically extract an MS1 Extracted Ion Chromatogram (EIC) at `target_mz +/- ppm_tol`
+    /// from in-memory `.mzML` bytes (supporting Zstandard transcoding and broken-index fallback).
+    pub fn extract_eic_channel_from_bytes(
+        &self,
+        bytes: &[u8],
+        target_mz: f64,
+        ppm_tol: f64,
+        limits: &IoLimits,
+    ) -> Result<ChromChannel, ChromIoError> {
+        validate_eic_params(target_mz, ppm_tol)?;
+        if bytes.len() > limits.max_file_bytes {
+            return Err(ChromIoError::DecompressionBomb(format!(
+                "mzML size {} exceeds max_file_bytes {}",
+                bytes.len(),
+                limits.max_file_bytes
+            )));
+        }
+        let transcoded = transcode_zstd_mzml_if_needed(bytes, limits)?;
+        let active: &[u8] = transcoded.as_deref().unwrap_or(bytes);
+
+        let first = IndexedMzmlReader::new(Cursor::new(active))
+            .map_err(map_ms_core_err)
+            .and_then(|mut idx| match idx.extract_eic(target_mz, ppm_tol) {
+                Ok(t) => Ok((t.rt_min, t.intensities)),
+                Err(e) if is_mixed_pda_eic_error(&e) => {
+                    let scans = self.list_ms_scans_from_bytes(active, limits)?;
+                    extract_eic_for_ms1_scans(&mut idx, &scans, target_mz, ppm_tol, limits)
+                }
+                Err(e) => Err(map_ms_core_err(e)),
+            });
+
+        let (rt_min, intensities) = match first {
+            Ok(pair) => pair,
+            Err(err) if is_broken_index_error(&err) => {
+                if let Some(stripped) = strip_indexed_mzml_wrapper(active) {
+                    let mut idx =
+                        IndexedMzmlReader::new(Cursor::new(stripped)).map_err(map_ms_core_err)?;
+                    match idx.extract_eic(target_mz, ppm_tol) {
+                        Ok(t) => (t.rt_min, t.intensities),
+                        Err(e) if is_mixed_pda_eic_error(&e) => {
+                            let scans = self.list_ms_scans_from_bytes(stripped, limits)?;
+                            extract_eic_for_ms1_scans(&mut idx, &scans, target_mz, ppm_tol, limits)?
+                        }
+                        Err(e) => return Err(map_ms_core_err(e)),
+                    }
+                } else {
+                    return Err(err);
+                }
+            }
+            Err(err) => return Err(err),
+        };
+
+        eic_pairs_to_channel(rt_min, intensities, target_mz, ppm_tol, limits)
+    }
+}
+
+/// Parse a neutral elemental formula, compute exact monoisotopic & average molecular weights,
+/// generate standard ESI+ (`[M+H]+`, `[M+Na]+`, `[M+NH4]+`, `[M+K]+`, `[M+2H]2+`) and ESI-
+/// (`[M-H]-`, `[M+Cl]-`, `[M+HCOO]-`, `[M-2H]2-`) adduct tables, simulate the M0..M+4 theoretical
+/// isotope envelope for the chosen adduct (default `[M+H]+`), and optionally score the live HRMS
+/// match against an observed [`MsSpectrumView`] within `+/- tol_ppm`.
+pub fn analyze_formula_and_match_spectrum(
+    formula: &str,
+    adduct_name: Option<&str>,
+    spectrum: Option<&MsSpectrumView>,
+    tol_ppm: f64,
+) -> Result<FormulaAdductReport, ChromIoError> {
+    if !tol_ppm.is_finite() || tol_ppm <= 0.0 || tol_ppm > 5000.0 {
+        return Err(ChromIoError::InvalidXml(format!(
+            "tol_ppm must be finite in (0, 5000], got {tol_ppm}"
+        )));
+    }
+    let parsed = parse_formula(formula)
+        .map_err(|e| ChromIoError::InvalidXml(format!("invalid chemical formula '{formula}': {e}")))?;
+    if parsed.is_empty() {
+        return Err(ChromIoError::InvalidXml(
+            "chemical formula must contain at least one atom".into(),
+        ));
+    }
+
+    let normalized_hill = format_formula_hill(&parsed);
+    let exact_mass = exact_monoisotopic_mass(&parsed);
+    let avg_mw = average_molecular_weight(&parsed);
+
+    let mut adducts: Vec<EsiAdductIon> = Vec::with_capacity(9);
+
+    // Helper for ion formula construction
+    let add_form = |base: &ElementalFormula, extra: &str| -> Result<ElementalFormula, ChromIoError> {
+        let delta = parse_formula(extra).map_err(|e| ChromIoError::InvalidXml(e.to_string()))?;
+        base.checked_add(&delta)
+            .map_err(|e| ChromIoError::InvalidXml(e.to_string()))
+    };
+    let sub_form = |base: &ElementalFormula, drop: &str| -> Option<ElementalFormula> {
+        let delta = parse_formula(drop).ok()?;
+        base.checked_sub(&delta).ok()
+    };
+
+    // ESI+ adducts
+    if let Ok(f_mh) = add_form(&parsed, "H") {
+        adducts.push(EsiAdductIon {
+            name: "[M+H]+".into(),
+            polarity: "positive".into(),
+            charge: 1,
+            theoretical_mz: exact_mass + PROTON_MASS_DA,
+            formula: format_formula_hill(&f_mh),
+        });
+    }
+    if let Ok(f_mna) = add_form(&parsed, "Na") {
+        adducts.push(EsiAdductIon {
+            name: "[M+Na]+".into(),
+            polarity: "positive".into(),
+            charge: 1,
+            theoretical_mz: exact_mass + SODIUM_ION_MASS_DA,
+            formula: format_formula_hill(&f_mna),
+        });
+    }
+    if let Ok(f_nh4) = add_form(&parsed, "NH4") {
+        adducts.push(EsiAdductIon {
+            name: "[M+NH4]+".into(),
+            polarity: "positive".into(),
+            charge: 1,
+            theoretical_mz: exact_monoisotopic_mass(&f_nh4) - ELECTRON_MASS_DA,
+            formula: format_formula_hill(&f_nh4),
+        });
+    }
+    if let Ok(f_k) = add_form(&parsed, "K") {
+        adducts.push(EsiAdductIon {
+            name: "[M+K]+".into(),
+            polarity: "positive".into(),
+            charge: 1,
+            theoretical_mz: exact_monoisotopic_mass(&f_k) - ELECTRON_MASS_DA,
+            formula: format_formula_hill(&f_k),
+        });
+    }
+    if let Ok(f_m2h) = add_form(&parsed, "H2") {
+        adducts.push(EsiAdductIon {
+            name: "[M+2H]2+".into(),
+            polarity: "positive".into(),
+            charge: 2,
+            theoretical_mz: (exact_mass + 2.0 * PROTON_MASS_DA) / 2.0,
+            formula: format_formula_hill(&f_m2h),
+        });
+    }
+
+    // ESI- adducts
+    if parsed.count(Element::H) >= 1
+        && let Some(f_mh_neg) = sub_form(&parsed, "H")
+    {
+        adducts.push(EsiAdductIon {
+            name: "[M-H]-".into(),
+            polarity: "negative".into(),
+            charge: -1,
+            theoretical_mz: exact_mass - PROTON_MASS_DA,
+            formula: format_formula_hill(&f_mh_neg),
+        });
+    }
+    if let Ok(f_cl) = add_form(&parsed, "Cl") {
+        adducts.push(EsiAdductIon {
+            name: "[M+Cl]-".into(),
+            polarity: "negative".into(),
+            charge: -1,
+            theoretical_mz: exact_monoisotopic_mass(&f_cl) + ELECTRON_MASS_DA,
+            formula: format_formula_hill(&f_cl),
+        });
+    }
+    if let Ok(f_hcoo) = add_form(&parsed, "CHO2") {
+        adducts.push(EsiAdductIon {
+            name: "[M+HCOO]-".into(),
+            polarity: "negative".into(),
+            charge: -1,
+            theoretical_mz: exact_monoisotopic_mass(&f_hcoo) + ELECTRON_MASS_DA,
+            formula: format_formula_hill(&f_hcoo),
+        });
+    }
+    if parsed.count(Element::H) >= 2
+        && let Some(f_m2h_neg) = sub_form(&parsed, "H2")
+    {
+        adducts.push(EsiAdductIon {
+            name: "[M-2H]2-".into(),
+            polarity: "negative".into(),
+            charge: -2,
+            theoretical_mz: (exact_mass - 2.0 * PROTON_MASS_DA) / 2.0,
+            formula: format_formula_hill(&f_m2h_neg),
+        });
+    }
+
+    let requested = adduct_name.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("[M+H]+");
+    let selected = adducts
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case(requested))
+        .ok_or_else(|| {
+            ChromIoError::InvalidXml(format!(
+                "unsupported or chemically invalid adduct '{requested}' for formula '{normalized_hill}'"
+            ))
+        })?;
+
+    let isotope_envelope = simulate_adduct_isotope_envelope(&parsed, &selected.name)?;
+
+    let (matched_adduct, hrms_match) = if let Some(view) = spectrum {
+        let pol = match view.header.polarity.to_ascii_lowercase().as_str() {
+            "positive" => Polarity::Positive,
+            "negative" => Polarity::Negative,
+            _ => Polarity::Unknown,
+        };
+        let repr = match view.header.representation.to_ascii_lowercase().as_str() {
+            "centroid" => SpectrumRepresentation::Centroid,
+            "profile" => SpectrumRepresentation::Profile,
+            _ => SpectrumRepresentation::Unknown,
+        };
+        let ms_spec = MsSpectrum {
+            id: view.header.id.clone(),
+            index: view.header.index,
+            ms_level: view.header.ms_level,
+            retention_time_min: view.header.retention_time_min,
+            polarity: pol,
+            representation: repr,
+            tic: view.header.tic,
+            base_peak_mz: view.header.base_peak_mz,
+            base_peak_intensity: view.header.base_peak_intensity,
+            precursor_mz: view.header.precursor_mz,
+            mz: view.mz.clone(),
+            intensities: view.intensities.clone(),
+        };
+        let report = match_hrms_isotope_envelope(&ms_spec, &isotope_envelope, tol_ppm);
+        (Some(selected.name.clone()), Some(report))
+    } else {
+        (Some(selected.name.clone()), None)
+    };
+
+    Ok(FormulaAdductReport {
+        input_formula: formula.to_string(),
+        normalized_hill,
+        exact_monoisotopic_mass: exact_mass,
+        average_mw: avg_mw,
+        adducts,
+        isotope_envelope,
+        matched_adduct,
+        hrms_match,
+    })
+}
+
+fn simulate_adduct_isotope_envelope(
+    neutral: &ElementalFormula,
+    adduct_name: &str,
+) -> Result<Vec<(f64, f64)>, ChromIoError> {
+    let map_err = |e: osi_ms_core::AdductomeError| ChromIoError::InvalidXml(e.to_string());
+    match adduct_name {
+        "[M+H]+" => {
+            let peaks =
+                simulate_isotope_envelope(neutral, EsiChargeState::Protonated(1), 4).map_err(map_err)?;
+            Ok(isotope_envelope_to_mzml_pairs(&peaks))
+        }
+        "[M+Na]+" => {
+            let peaks =
+                simulate_isotope_envelope(neutral, EsiChargeState::Sodiated, 4).map_err(map_err)?;
+            Ok(isotope_envelope_to_mzml_pairs(&peaks))
+        }
+        "[M+2H]2+" => {
+            let peaks =
+                simulate_isotope_envelope(neutral, EsiChargeState::Protonated(2), 4).map_err(map_err)?;
+            Ok(isotope_envelope_to_mzml_pairs(&peaks))
+        }
+        "[M-H]-" => {
+            let peaks =
+                simulate_isotope_envelope(neutral, EsiChargeState::Deprotonated, 4).map_err(map_err)?;
+            Ok(isotope_envelope_to_mzml_pairs(&peaks))
+        }
+        "[M+NH4]+" => {
+            let ion_f = neutral
+                .checked_add(&parse_formula("NH4").map_err(map_err)?)
+                .map_err(map_err)?;
+            let peaks =
+                simulate_isotope_envelope(&ion_f, EsiChargeState::Neutral, 4).map_err(map_err)?;
+            Ok(peaks
+                .into_iter()
+                .map(|p| (p.mz - ELECTRON_MASS_DA, p.relative_intensity))
+                .collect())
+        }
+        "[M+K]+" => {
+            let ion_f = neutral
+                .checked_add(&parse_formula("K").map_err(map_err)?)
+                .map_err(map_err)?;
+            let peaks =
+                simulate_isotope_envelope(&ion_f, EsiChargeState::Neutral, 4).map_err(map_err)?;
+            Ok(peaks
+                .into_iter()
+                .map(|p| (p.mz - ELECTRON_MASS_DA, p.relative_intensity))
+                .collect())
+        }
+        "[M+Cl]-" => {
+            let ion_f = neutral
+                .checked_add(&parse_formula("Cl").map_err(map_err)?)
+                .map_err(map_err)?;
+            let peaks =
+                simulate_isotope_envelope(&ion_f, EsiChargeState::Neutral, 4).map_err(map_err)?;
+            Ok(peaks
+                .into_iter()
+                .map(|p| (p.mz + ELECTRON_MASS_DA, p.relative_intensity))
+                .collect())
+        }
+        "[M+HCOO]-" => {
+            let ion_f = neutral
+                .checked_add(&parse_formula("CHO2").map_err(map_err)?)
+                .map_err(map_err)?;
+            let peaks =
+                simulate_isotope_envelope(&ion_f, EsiChargeState::Neutral, 4).map_err(map_err)?;
+            Ok(peaks
+                .into_iter()
+                .map(|p| (p.mz + ELECTRON_MASS_DA, p.relative_intensity))
+                .collect())
+        }
+        "[M-2H]2-" => {
+            let ion_f = neutral
+                .checked_sub(&parse_formula("H2").map_err(map_err)?)
+                .map_err(map_err)?;
+            let peaks =
+                simulate_isotope_envelope(&ion_f, EsiChargeState::Neutral, 4).map_err(map_err)?;
+            Ok(peaks
+                .into_iter()
+                .map(|p| ((p.mz + 2.0 * ELECTRON_MASS_DA) / 2.0, p.relative_intensity))
+                .collect())
+        }
+        other => Err(ChromIoError::InvalidXml(format!(
+            "unsupported adduct '{other}'"
+        ))),
+    }
+}
+
+fn is_mixed_pda_eic_error(err: &MsCoreError) -> bool {
+    let msg = err.to_string().to_ascii_lowercase();
+    msg.contains("mismatched m/z (0)") || msg.contains("pda") || msg.contains("wavelength")
+}
+
+/// Extract an MS1 EIC strictly over MS1 scan indices from `list_ms_scans` (skipping `MS:1000804`
+/// PDA electromagnetic radiation spectra that lack an `m/z` array).
+fn extract_eic_for_ms1_scans<R: Read + Seek>(
+    idx: &mut IndexedMzmlReader<R>,
+    scans: &[MsScanHeader],
+    target_mz: f64,
+    ppm_tol: f64,
+    limits: &IoLimits,
+) -> Result<(Vec<f64>, Vec<f64>), ChromIoError> {
+    let half_da = target_mz * ppm_tol * 1e-6;
+    let lo = target_mz - half_da;
+    let hi = target_mz + half_da;
+    let mut rt_min = Vec::new();
+    let mut intensities = Vec::new();
+
+    for hdr in scans.iter().filter(|s| s.ms_level == 1) {
+        if rt_min.len() >= limits.max_points_per_channel {
+            return Err(ChromIoError::DecompressionBomb(format!(
+                "extracted EIC length exceeds limit {}",
+                limits.max_points_per_channel
+            )));
+        }
+        let spec = idx
+            .read_spectrum_by_index(hdr.index)
+            .map_err(map_ms_core_err)?;
+        let n = spec.mz.len().min(spec.intensities.len());
+        let mut sum = 0.0_f64;
+        for i in 0..n {
+            let m = spec.mz[i];
+            let v = spec.intensities[i];
+            if m >= lo && m <= hi && v.is_finite() && v >= 0.0 {
+                sum += v;
+            }
+        }
+        rt_min.push(if spec.retention_time_min.is_finite() {
+            spec.retention_time_min
+        } else {
+            hdr.retention_time_min
+        });
+        intensities.push(sum);
+    }
+
+    Ok((rt_min, intensities))
+}
+
+fn validate_eic_params(target_mz: f64, ppm_tol: f64) -> Result<(), ChromIoError> {
+    if !target_mz.is_finite() || target_mz <= 0.0 {
+        return Err(ChromIoError::InvalidXml(format!(
+            "EIC target_mz must be finite and > 0, got {target_mz}"
+        )));
+    }
+    if !ppm_tol.is_finite() || ppm_tol <= 0.0 || ppm_tol > 5000.0 {
+        return Err(ChromIoError::InvalidXml(format!(
+            "EIC ppm_tol must be finite in (0, 5000], got {ppm_tol}"
+        )));
+    }
+    Ok(())
+}
+
+fn eic_pairs_to_channel(
+    rt_min: Vec<f64>,
+    intensities: Vec<f64>,
+    target_mz: f64,
+    ppm_tol: f64,
+    limits: &IoLimits,
+) -> Result<ChromChannel, ChromIoError> {
+    if rt_min.len() != intensities.len() {
+        return Err(ChromIoError::InvalidXml(format!(
+            "extracted EIC time len ({}) != intensity len ({})",
+            rt_min.len(),
+            intensities.len()
+        )));
+    }
+    if rt_min.len() > limits.max_points_per_channel {
+        return Err(ChromIoError::DecompressionBomb(format!(
+            "extracted EIC length {} exceeds limit {}",
+            rt_min.len(),
+            limits.max_points_per_channel
+        )));
+    }
+    let ch = ChromChannel {
+        id: format!("eic_{target_mz:.4}"),
+        name: format!("EIC m/z {target_mz:.4} (+/- {ppm_tol:.1} ppm)"),
+        kind: ChannelKind::Eic { target_mz, ppm_tol },
+        x_unit: AxisUnit::Minutes,
+        y_unit: "counts".into(),
+        x: rt_min,
+        y: intensities,
+        pda: None,
+    };
+    ch.validate_finite()?;
+    Ok(ch)
+}
+
+fn build_spectrum_view(
+    spec: MsSpectrum,
+    scan_index: usize,
+    isolation_window_target_mz: Option<f64>,
+    collision_energy_ev: Option<f64>,
+    max_peaks: usize,
+) -> Result<MsSpectrumView, ChromIoError> {
+    let n = spec.mz.len().min(spec.intensities.len());
+    for i in 0..n {
+        if !spec.mz[i].is_finite() {
+            return Err(ChromIoError::NonFiniteData {
+                field: format!("spectrum[{scan_index}].mz"),
+                index: i,
+            });
+        }
+        if !spec.intensities[i].is_finite() {
+            return Err(ChromIoError::NonFiniteData {
+                field: format!("spectrum[{scan_index}].intensities"),
+                index: i,
+            });
+        }
+    }
+
+    let polarity = match spec.polarity {
+        Polarity::Positive => "positive".to_string(),
+        Polarity::Negative => "negative".to_string(),
+        Polarity::Unknown => "unknown".to_string(),
+    };
+    let representation = match spec.representation {
+        SpectrumRepresentation::Centroid => "centroid".to_string(),
+        SpectrumRepresentation::Profile => "profile".to_string(),
+        SpectrumRepresentation::Unknown => "unknown".to_string(),
+    };
+
+    let tic = if spec.tic.is_finite() && spec.tic > 0.0 {
+        spec.tic
+    } else {
+        spec.intensities[..n]
+            .iter()
+            .copied()
+            .filter(|v| *v >= 0.0)
+            .sum()
+    };
+
+    let (base_peak_mz, base_peak_intensity) = match (spec.base_peak_mz, spec.base_peak_intensity) {
+        (Some(mz), Some(inten)) if mz.is_finite() && inten.is_finite() => (Some(mz), Some(inten)),
+        _ => {
+            let mut best_i: Option<usize> = None;
+            let mut best_v = f64::NEG_INFINITY;
+            for (i, &val) in spec.intensities.iter().enumerate().take(n) {
+                if val > best_v {
+                    best_v = val;
+                    best_i = Some(i);
+                }
+            }
+            match best_i {
+                Some(i) => (Some(spec.mz[i]), Some(spec.intensities[i])),
+                None => (None, None),
+            }
+        }
+    };
+
+    let header = MsScanHeader {
+        index: scan_index,
+        id: spec.id,
+        ms_level: spec.ms_level,
+        retention_time_min: if spec.retention_time_min.is_finite() {
+            spec.retention_time_min
+        } else {
+            0.0
+        },
+        polarity,
+        representation,
+        tic,
+        base_peak_mz,
+        base_peak_intensity,
+        precursor_mz: spec.precursor_mz.filter(|v| v.is_finite()),
+        isolation_window_target_mz: isolation_window_target_mz.filter(|v| v.is_finite()),
+        collision_energy_ev: collision_energy_ev.filter(|v| v.is_finite()),
+    };
+
+    let truncated = n > max_peaks;
+    let (mz, intensities) = if !truncated {
+        (spec.mz[..n].to_vec(), spec.intensities[..n].to_vec())
+    } else if max_peaks == 0 {
+        (Vec::new(), Vec::new())
+    } else {
+        let mut indices: Vec<usize> = (0..n).collect();
+        indices.select_nth_unstable_by(max_peaks - 1, |&a, &b| {
+            spec.intensities[b]
+                .total_cmp(&spec.intensities[a])
+                .then_with(|| spec.mz[a].total_cmp(&spec.mz[b]))
+        });
+        indices.truncate(max_peaks);
+        indices.sort_unstable_by(|&a, &b| spec.mz[a].total_cmp(&spec.mz[b]));
+        let mut out_mz = Vec::with_capacity(indices.len());
+        let mut out_int = Vec::with_capacity(indices.len());
+        for i in indices {
+            out_mz.push(spec.mz[i]);
+            out_int.push(spec.intensities[i]);
+        }
+        (out_mz, out_int)
+    };
+
+    Ok(MsSpectrumView {
+        header,
+        mz,
+        intensities,
+        total_peaks: n,
+        truncated,
+    })
+}
+
+/// Fast bounded streaming XML scan-header indexer that skips `<binary>...</binary>` payloads
+/// without decoding base64/zlib and skips PDA spectra (`MS:1000804`/`MS:1000806`/`MS:1000617`).
+fn list_ms_scans_from_bufread<R: BufRead>(
+    mut reader: R,
+    limits: &IoLimits,
+) -> Result<Vec<MsScanHeader>, ChromIoError> {
+    let max_scans = limits.max_points_per_channel.min(osi_ms_core::MAX_SPECTRA);
+    let mut headers: Vec<MsScanHeader> = Vec::new();
+    let mut param_groups: HashMap<String, String> = HashMap::new();
+
+    let mut in_param_group = false;
+    let mut pg_id = String::new();
+    let mut pg_buf = String::new();
+
+    let mut in_spectrum = false;
+    let mut in_binary = false;
+    let mut seq_idx: usize = 0;
+    let mut spec_buf = String::with_capacity(2048);
+
+    let mut tag_buf = Vec::<u8>::with_capacity(512);
+    let mut read_buf = Vec::<u8>::with_capacity(4096);
+
+    loop {
+        read_buf.clear();
+        let n = reader.read_until(b'>', &mut read_buf).map_err(ChromIoError::Io)?;
+        if n == 0 {
+            break;
+        }
+        // Only inspect tag slice starting from `<` if present; skip raw binary text before `</binary>`
+        if in_binary {
+            if ends_with_bytes(&read_buf, b"</binary>") {
+                in_binary = false;
+            }
+            continue;
+        }
+
+        let Some(lt_pos) = read_buf.iter().rposition(|&b| b == b'<') else {
+            continue;
+        };
+        tag_buf.clear();
+        tag_buf.extend_from_slice(&read_buf[lt_pos..]);
+        let Ok(tag) = std::str::from_utf8(&tag_buf) else {
+            continue;
+        };
+
+        if in_param_group {
+            if tag.starts_with("</referenceableParamGroup") {
+                param_groups.insert(pg_id.clone(), pg_buf.clone());
+                pg_id.clear();
+                pg_buf.clear();
+                in_param_group = false;
+            } else if pg_buf.len() < 16 * 1024 {
+                pg_buf.push_str(tag);
+            }
+            continue;
+        }
+
+        if !in_spectrum {
+            if tag.starts_with("<referenceableParamGroup ") {
+                if let Some(id) = extract_xml_attr(tag, "id") {
+                    pg_id.clear();
+                    pg_id.push_str(id);
+                    pg_buf.clear();
+                    in_param_group = true;
+                }
+            } else if tag.starts_with("<spectrum ") || tag == "<spectrum>" {
+                if seq_idx >= max_scans {
+                    return Err(ChromIoError::DecompressionBomb(format!(
+                        "mzML spectrum count exceeded limit {max_scans}"
+                    )));
+                }
+                in_spectrum = true;
+                spec_buf.clear();
+                spec_buf.push_str(tag);
+            }
+            continue;
+        }
+
+        // Inside `<spectrum ...> ... </spectrum>`
+        if tag.starts_with("<binary")
+            && !tag.starts_with("<binaryDataArray")
+            && !tag.ends_with("/>")
+        {
+            in_binary = true;
+            continue;
+        }
+        if tag.starts_with("</spectrum>") {
+            if let Some(hdr) = parse_ms_scan_header(&spec_buf, seq_idx, &param_groups) {
+                headers.push(hdr);
+            }
+            seq_idx += 1;
+            in_spectrum = false;
+            spec_buf.clear();
+            continue;
+        }
+        if spec_buf.len() < 64 * 1024 {
+            spec_buf.push_str(tag);
+        }
+    }
+
+    Ok(headers)
+}
+
+fn ends_with_bytes(haystack: &[u8], suffix: &[u8]) -> bool {
+    haystack.len() >= suffix.len() && &haystack[haystack.len() - suffix.len()..] == suffix
+}
+
+fn parse_ms_scan_header(
+    block: &str,
+    seq_idx: usize,
+    param_groups: &HashMap<String, String>,
+) -> Option<MsScanHeader> {
+    // Expand any <referenceableParamGroupRef> tags inside this spectrum header
+    let mut expanded = String::new();
+    let mut rpos = 0usize;
+    while let Some(rel) = block[rpos..].find("<referenceableParamGroupRef") {
+        let s = rpos + rel;
+        let Some(gt) = block[s..].find('>') else {
+            break;
+        };
+        let tag = &block[s..=s + gt];
+        if let Some(ref_id) = extract_xml_attr(tag, "ref")
+            && let Some(pg) = param_groups.get(ref_id)
+        {
+            expanded.push_str(pg);
+        }
+        rpos = s + gt + 1;
+    }
+
+    let combined = if expanded.is_empty() {
+        None
+    } else {
+        Some(format!("{block}{expanded}"))
+    };
+    let text = combined.as_deref().unwrap_or(block);
+
+    // Skip PDA / electromagnetic radiation / wavelength spectra
+    if text.contains("MS:1000804") || text.contains("MS:1000806") || text.contains("MS:1000617") {
+        return None;
+    }
+
+    let open_end = block.find('>').unwrap_or(block.len());
+    let open_tag = &block[..open_end];
+    let id = extract_xml_attr(open_tag, "id")
+        .filter(|s| !s.trim().is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| format!("scan={}", seq_idx + 1));
+
+    let ms_level = extract_cv_value_u8(text, "MS:1000511").unwrap_or_else(|| {
+        if text.contains("MS:1000580") || text.contains("MS:1000744") {
+            2
+        } else {
+            1
+        }
+    });
+    let retention_time_min = extract_scan_start_time_min(text).unwrap_or(0.0);
+    let polarity = if text.contains("MS:1000130") {
+        "positive"
+    } else if text.contains("MS:1000129") {
+        "negative"
+    } else {
+        "unknown"
+    }
+    .to_string();
+    let representation = if text.contains("MS:1000127") {
+        "centroid"
+    } else if text.contains("MS:1000128") {
+        "profile"
+    } else {
+        "unknown"
+    }
+    .to_string();
+
+    let tic = extract_cv_value_f64(text, "MS:1000285").unwrap_or(0.0);
+    let base_peak_mz = extract_cv_value_f64(text, "MS:1000504");
+    let base_peak_intensity = extract_cv_value_f64(text, "MS:1000505");
+    let precursor_mz = extract_cv_value_f64(text, "MS:1000744");
+    let isolation_window_target_mz = extract_cv_value_f64(text, "MS:1000827");
+    let collision_energy_ev = extract_cv_value_f64(text, "MS:1000045");
+
+    Some(MsScanHeader {
+        index: seq_idx,
+        id,
+        ms_level,
+        retention_time_min,
+        polarity,
+        representation,
+        tic,
+        base_peak_mz,
+        base_peak_intensity,
+        precursor_mz,
+        isolation_window_target_mz,
+        collision_energy_ev,
+    })
+}
+
+fn extract_cv_value_f64(block: &str, accession: &str) -> Option<f64> {
+    let idx = block.find(accession)?;
+    let start = block[..idx].rfind('<')?;
+    let end = idx + block[idx..].find('>')?;
+    let tag = &block[start..=end];
+    let val: f64 = extract_xml_attr(tag, "value")?.trim().parse().ok()?;
+    val.is_finite().then_some(val)
+}
+
+fn extract_cv_value_u8(block: &str, accession: &str) -> Option<u8> {
+    let idx = block.find(accession)?;
+    let start = block[..idx].rfind('<')?;
+    let end = idx + block[idx..].find('>')?;
+    let tag = &block[start..=end];
+    extract_xml_attr(tag, "value")?.trim().parse::<u8>().ok()
+}
+
+fn extract_ms2_extras_from_file(
+    path: &Path,
+    scan_index: usize,
+) -> Result<(Option<f64>, Option<f64>), ChromIoError> {
+    let file = File::open(path).map_err(ChromIoError::Io)?;
+    extract_ms2_extras_from_bufread(BufReader::with_capacity(64 * 1024, file), scan_index)
+}
+
+fn extract_ms2_extras_from_bufread<R: BufRead>(
+    mut reader: R,
+    target_index: usize,
+) -> Result<(Option<f64>, Option<f64>), ChromIoError> {
+    let mut seq_idx = 0usize;
+    let mut in_target = false;
+    let mut in_binary = false;
+    let mut spec_buf = String::with_capacity(2048);
+    let mut read_buf = Vec::<u8>::with_capacity(4096);
+
+    loop {
+        read_buf.clear();
+        let n = reader.read_until(b'>', &mut read_buf).map_err(ChromIoError::Io)?;
+        if n == 0 {
+            break;
+        }
+        if in_binary {
+            if ends_with_bytes(&read_buf, b"</binary>") {
+                in_binary = false;
+            }
+            continue;
+        }
+        let Some(lt_pos) = read_buf.iter().rposition(|&b| b == b'<') else {
+            continue;
+        };
+        let Ok(tag) = std::str::from_utf8(&read_buf[lt_pos..]) else {
+            continue;
+        };
+        if !in_target {
+            if tag.starts_with("<spectrum ") || tag == "<spectrum>" {
+                if seq_idx == target_index {
+                    in_target = true;
+                    spec_buf.push_str(tag);
+                } else {
+                    seq_idx += 1;
+                }
+            } else if tag.starts_with("<binary")
+                && !tag.starts_with("<binaryDataArray")
+                && !tag.ends_with("/>")
+            {
+                in_binary = true;
+            }
+            continue;
+        }
+        if tag.starts_with("<binaryDataArrayList") || tag.starts_with("</spectrum>") {
+            let iso = extract_cv_value_f64(&spec_buf, "MS:1000827");
+            let ce = extract_cv_value_f64(&spec_buf, "MS:1000045");
+            return Ok((iso, ce));
+        }
+        if spec_buf.len() < 64 * 1024 {
+            spec_buf.push_str(tag);
+        }
+    }
+    Ok((None, None))
+}
+
+fn file_contains_zstd(path: &Path) -> Result<bool, ChromIoError> {
+    let mut file = File::open(path).map_err(ChromIoError::Io)?;
+    let mut buf = [0u8; 64 * 1024];
+    let mut tail = [0u8; 16];
+    let mut tail_len = 0usize;
+    loop {
+        let n = file.read(&mut buf).map_err(ChromIoError::Io)?;
+        if n == 0 {
+            break;
+        }
+        if contains_zstd_cv_param(&buf[..n]) {
+            return Ok(true);
+        }
+        if tail_len > 0 {
+            let mut bridge = [0u8; 32];
+            let head_n = n.min(16);
+            bridge[..tail_len].copy_from_slice(&tail[..tail_len]);
+            bridge[tail_len..tail_len + head_n].copy_from_slice(&buf[..head_n]);
+            if contains_zstd_cv_param(&bridge[..tail_len + head_n]) {
+                return Ok(true);
+            }
+        }
+        tail_len = n.min(16);
+        tail[..tail_len].copy_from_slice(&buf[n - tail_len..n]);
+    }
+    Ok(false)
 }
 
 fn is_broken_index_error(err: &ChromIoError) -> bool {
@@ -198,23 +1316,41 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
-fn stream_file_sha256(path: &Path) -> Result<String, ChromIoError> {
+fn stream_file_sha256_and_detect_zstd(path: &Path) -> Result<(String, bool), ChromIoError> {
     let mut file = File::open(path).map_err(ChromIoError::Io)?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
+    let mut tail = [0u8; 16];
+    let mut tail_len = 0usize;
+    let mut has_zstd = false;
     loop {
         let n = file.read(&mut buf).map_err(ChromIoError::Io)?;
         if n == 0 {
             break;
         }
         hasher.update(&buf[..n]);
+        if !has_zstd {
+            if contains_zstd_cv_param(&buf[..n]) {
+                has_zstd = true;
+            } else if tail_len > 0 {
+                let mut bridge = [0u8; 32];
+                let head_n = n.min(16);
+                bridge[..tail_len].copy_from_slice(&tail[..tail_len]);
+                bridge[tail_len..tail_len + head_n].copy_from_slice(&buf[..head_n]);
+                if contains_zstd_cv_param(&bridge[..tail_len + head_n]) {
+                    has_zstd = true;
+                }
+            }
+            tail_len = n.min(16);
+            tail[..tail_len].copy_from_slice(&buf[n - tail_len..n]);
+        }
     }
     let digest = hasher.finalize();
     let mut hex = String::with_capacity(64);
     for b in digest {
         let _ = write!(&mut hex, "{b:02x}");
     }
-    Ok(hex)
+    Ok((hex, has_zstd))
 }
 
 fn build_run_from_indexed_reader<R: Read + Seek>(
@@ -420,6 +1556,7 @@ fn build_run_from_indexed_reader<R: Read + Seek>(
             ..SampleMetadata::default()
         },
         posture_notice: POSTURE_NOTICE.to_string(),
+        integration_overrides: None,
     };
     run.validate_finite()?;
     Ok(run)
@@ -509,6 +1646,8 @@ fn extract_ms1000804_pda_from_bytes(
     bytes: &[u8],
     limits: &IoLimits,
 ) -> Result<Option<ChromChannel>, ChromIoError> {
+    let transcoded = transcode_zstd_mzml_if_needed(bytes, limits)?;
+    let bytes: &[u8] = transcoded.as_deref().unwrap_or(bytes);
     if find_subslice(bytes, b"MS:1000804").is_none() || find_subslice(bytes, b"MS:1000617").is_none()
     {
         return Ok(None);
@@ -714,10 +1853,17 @@ fn extract_scan_start_time_min(block: &str) -> Option<f64> {
     let tag = &block[line_start..=line_end];
     let val_str = extract_xml_attr(tag, "value")?;
     let val: f64 = val_str.trim().parse().ok()?;
+    if !val.is_finite() {
+        return None;
+    }
     let unit_acc = extract_xml_attr(tag, "unitAccession").unwrap_or("");
-    let unit_name = extract_xml_attr(tag, "unitName").unwrap_or("");
-    if unit_acc == "UO:0000010" || unit_name.to_ascii_lowercase().starts_with("sec") {
+    let unit_name = extract_xml_attr(tag, "unitName").unwrap_or("").trim().to_ascii_lowercase();
+    if unit_acc == "UO:0000010" || unit_name.starts_with("sec") || unit_name == "s" {
         Some(val / 60.0)
+    } else if unit_acc == "UO:0000028" || unit_name.starts_with("millisec") || unit_name == "ms" {
+        Some(val / 60_000.0)
+    } else if unit_acc == "UO:0000032" || unit_name.starts_with("hour") || unit_name == "hr" || unit_name == "h" {
+        Some(val * 60.0)
     } else {
         Some(val)
     }

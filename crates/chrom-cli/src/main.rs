@@ -1,27 +1,31 @@
 #![forbid(unsafe_code)]
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use chrom_dsp::{
-    BaselineMethod, MethodConvention, PeakDetectionConfig, analyze_chiral_ee,
+    BaselineMethod, MethodConvention, PeakDetectionConfig, ProcessingMethod, analyze_chiral_ee,
     analyze_sec_stress_overlay, compute_a260_a280_ratio, compute_baseline, compute_pool_yield,
-    detect_and_integrate_peaks, estimate_apparent_sec_mw,
+    detect_and_integrate_peaks, estimate_apparent_sec_mw, evaluate_sequence_batch,
 };
 use chrom_engine::{
-    DemoDatasetId, demo_chiral_rider_butterfly, demo_his_sec_protein_purification,
-    demo_igg_sec_6run_stress, export_figsmith_panel, export_pixelogy_gel_manifest,
-    export_sigcurve_kinetics, list_demos, load_demo_runs, osi_app_v2_manifest,
+    DemoDatasetId, default_analytical_sequence_bundle, demo_chiral_rider_butterfly,
+    demo_his_sec_protein_purification, demo_igg_sec_6run_stress, export_figsmith_panel,
+    export_pixelogy_gel_manifest, export_sigcurve_kinetics, list_demos, load_demo_runs,
+    osi_app_v2_manifest,
 };
 use chrom_io::{
     AndiChromCdf, ClosedVendorBridge, IoLimits, LegacyResCompound, OsiIndexedMzmlAdapter,
-    PurificationZipArchive, parse_allotrope_asm, parse_tabular_chromatogram,
+    PurificationZipArchive, analyze_formula_and_match_spectrum, parse_allotrope_asm,
+    parse_tabular_chromatogram,
 };
 use chrom_model::{ArchiveLimits, ChromArchive, ChromRun};
 use chrom_render::{
     render_chiral_butterfly, render_chiral_butterfly_pdf, render_purification_figure_1a,
     render_purification_pdf, render_sec_overlay_pdf, render_sec_stress_overlay,
+    render_sequence_batch_pdf,
 };
 use clap::{Parser, Subcommand, ValueEnum};
 
@@ -140,6 +144,50 @@ enum Commands {
     OsiManifest {
         #[arg(long)]
         output: Option<PathBuf>,
+    },
+
+    /// Index MS1/MS2 scan headers from an .mzML file without decoding binary peak arrays.
+    MsScans {
+        #[arg(long)]
+        input: PathBuf,
+    },
+
+    /// Decode a single MS1 or MS2 spectrum by scan index, with optional HRMS formula/isotope matching.
+    MsSpectrum {
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long)]
+        scan: usize,
+        #[arg(long)]
+        formula: Option<String>,
+        #[arg(long)]
+        adduct: Option<String>,
+        #[arg(long, default_value_t = 10.0)]
+        ppm: f64,
+        #[arg(long, default_value_t = 8000)]
+        max_peaks: usize,
+    },
+
+    /// Extract a dynamic MS1 Extracted Ion Chromatogram (EIC) at target m/z +/- ppm tolerance.
+    ExtractEic {
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long)]
+        mz: f64,
+        #[arg(long, default_value_t = 10.0)]
+        ppm: f64,
+    },
+
+    /// Run a multi-injection analytical sequence batch with optional .chrommethod.json, CSV, and PDF export.
+    Sequence {
+        #[arg(long, default_value = "analytical_sequence_batch")]
+        demo: String,
+        #[arg(long)]
+        method: Option<PathBuf>,
+        #[arg(long)]
+        csv: Option<PathBuf>,
+        #[arg(long)]
+        pdf: Option<PathBuf>,
     },
 }
 
@@ -447,6 +495,93 @@ fn run_cli(cli: Cli) -> Result<(), String> {
             } else {
                 println!("{text}");
             }
+        }
+        Commands::MsScans { input } => {
+            let limits = IoLimits::default();
+            ClosedVendorBridge::reject_if_closed_vendor(&input, None).map_err(|e| e.to_string())?;
+            let scans = OsiIndexedMzmlAdapter
+                .list_ms_scans_from_file(&input, &limits)
+                .map_err(|e| e.to_string())?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&scans).map_err(|e| e.to_string())?
+            );
+        }
+        Commands::MsSpectrum {
+            input,
+            scan,
+            formula,
+            adduct,
+            ppm,
+            max_peaks,
+        } => {
+            let limits = IoLimits::default();
+            ClosedVendorBridge::reject_if_closed_vendor(&input, None).map_err(|e| e.to_string())?;
+            let spectrum = OsiIndexedMzmlAdapter
+                .read_ms_spectrum_from_file(&input, scan, max_peaks, &limits)
+                .map_err(|e| e.to_string())?;
+            let formula_report = if let Some(ref form) = formula {
+                Some(
+                    analyze_formula_and_match_spectrum(
+                        form,
+                        adduct.as_deref(),
+                        Some(&spectrum),
+                        ppm,
+                    )
+                    .map_err(|e| e.to_string())?,
+                )
+            } else {
+                None
+            };
+            let payload = serde_json::json!({
+                "spectrum": spectrum,
+                "formula_match": formula_report,
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?
+            );
+        }
+        Commands::ExtractEic { input, mz, ppm } => {
+            let limits = IoLimits::default();
+            ClosedVendorBridge::reject_if_closed_vendor(&input, None).map_err(|e| e.to_string())?;
+            let eic = OsiIndexedMzmlAdapter
+                .extract_eic_channel_from_file(&input, mz, ppm, &limits)
+                .map_err(|e| e.to_string())?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&eic).map_err(|e| e.to_string())?
+            );
+        }
+        Commands::Sequence {
+            demo,
+            method,
+            csv,
+            pdf,
+        } => {
+            let _ = DemoDatasetId::parse(&demo).map_err(|e| e.to_string())?;
+            let bundle = default_analytical_sequence_bundle();
+            let active_method = if let Some(mpath) = method {
+                let raw = fs::read_to_string(&mpath)
+                    .map_err(|e| format!("failed reading method {}: {e}", mpath.display()))?;
+                ProcessingMethod::from_json(&raw).map_err(|e| e.to_string())?
+            } else {
+                bundle.method
+            };
+            let report =
+                evaluate_sequence_batch(&bundle.runs, &active_method, &bundle.rows, &HashMap::new())
+                    .map_err(|e| e.to_string())?;
+            if let Some(csv_path) = csv {
+                fs::write(&csv_path, report.to_csv().as_bytes()).map_err(|e| e.to_string())?;
+            }
+            if let Some(pdf_path) = pdf {
+                let bytes = render_sequence_batch_pdf(&report).map_err(|e| e.to_string())?;
+                fs::write(&pdf_path, &bytes).map_err(|e| e.to_string())?;
+            }
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+            );
         }
     }
     Ok(())

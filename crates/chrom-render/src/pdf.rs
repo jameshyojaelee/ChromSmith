@@ -1,7 +1,8 @@
 use std::fmt::Write as _;
 
 use chrom_dsp::{
-    ChiralEeResult, PoolYieldResult, SecStressOverlayResult, channel_volumes_ml,
+    ChiralEeResult, IntegrationSummary, PoolYieldResult, SecStressOverlayResult,
+    SequenceBatchReport, channel_volumes_ml,
 };
 use chrom_model::{ChromRun, POSTURE_NOTICE};
 
@@ -129,6 +130,313 @@ pub fn render_sec_overlay_pdf(
         "UV 280 Absorbance (AU)",
         false,
     ))
+}
+
+/// Render a deterministic Vector PDF 1.4 for an analytical chromatogram with baseline and peaks.
+pub fn render_analytical_peaks_pdf(
+    run: &ChromRun,
+    x: &[f64],
+    y: &[f64],
+    baseline: &[f64],
+    summary: &IntegrationSummary,
+) -> Result<Vec<u8>, ChromRenderError> {
+    if x.len() != y.len() || x.len() != baseline.len() || x.len() < 2 {
+        return Err(ChromRenderError::MissingData(
+            "render_analytical_peaks_pdf requires equal x/y/baseline length >= 2".into(),
+        ));
+    }
+    let subtitle = format!(
+        "Peaks: {} | Total Area: {:.5} | {}",
+        summary.peaks.len(),
+        summary.total_area,
+        summary.convention_badge
+    );
+    Ok(build_vector_pdf_14(
+        &format!("{} - Analytical Peak Integration", run.title),
+        &subtitle,
+        &[
+            (x, baseline, (0.45, 0.50, 0.58), false),
+            (x, y, (0.12, 0.31, 0.47), false),
+        ],
+        "Retention Time / Axis",
+        "Signal Response",
+        false,
+    ))
+}
+
+/// Render a deterministic Vector PDF 1.4 summary report for a multi-injection sequence batch
+/// (calibration WLS metrics, QC/Unknown pass/fail table, carryover badge, and Non-GMP posture notice).
+pub fn render_sequence_batch_pdf(report: &SequenceBatchReport) -> Result<Vec<u8>, ChromRenderError> {
+    let w = 792.0_f64;
+    let h = 612.0_f64;
+    let ml = 42.0_f64;
+    let mr = 42.0_f64;
+    let cw = w - ml - mr;
+
+    let mut content = String::with_capacity(8192);
+    // White page background
+    let _ = writeln!(&mut content, "1 1 1 rg 0 0 {w:.1} {h:.1} re f");
+
+    // Header band
+    let _ = writeln!(&mut content, "0.06 0.09 0.16 rg");
+    let _ = writeln!(
+        &mut content,
+        "BT /F1 14 Tf {ml:.1} {:.1} Td ({}) Tj ET",
+        h - 36.0,
+        pdf_escape(&format!("ChromSmith Sequence Batch Report - {}", report.method_name))
+    );
+    let _ = writeln!(&mut content, "0.28 0.33 0.41 rg");
+    let _ = writeln!(
+        &mut content,
+        "BT /F1 8.5 Tf {ml:.1} {:.1} Td ({}) Tj ET",
+        h - 51.0,
+        pdf_escape(&format!("{}  |  {}", report.convention_badge, report.posture_notice))
+    );
+
+    // Overall PASS/FAIL pill
+    let (br, bg, bb, badge_txt) = if report.overall_passed {
+        (0.02, 0.59, 0.41, "BATCH: PASS")
+    } else {
+        (0.86, 0.15, 0.15, "BATCH: FAIL")
+    };
+    let bx = w - mr - 102.0;
+    let by = h - 46.0;
+    let _ = writeln!(&mut content, "{br:.2} {bg:.2} {bb:.2} rg {bx:.1} {by:.1} 102 20 re f");
+    let _ = writeln!(
+        &mut content,
+        "1 1 1 rg BT /F1 9.5 Tf {:.1} {:.1} Td ({badge_txt}) Tj ET",
+        bx + 14.0,
+        by + 6.5
+    );
+
+    // Calibration & carryover summary cards
+    let mut cur_y = h - 74.0;
+    for cal in report.calibrations.iter().take(3) {
+        let _ = writeln!(
+            &mut content,
+            "0.97 0.98 0.99 rg 0.80 0.84 0.89 RG 0.8 w {ml:.1} {:.1} {cw:.1} 34 re B",
+            cur_y - 26.0
+        );
+        let cal_line = if let Some(ref c) = cal.calibration {
+            format!(
+                "{} ({}) | Weighting: {:?} | Slope: {:.5} | Int: {:.5} | R2w: {:.5} | LOD/LOQ: {:.3}/{:.3}",
+                cal.compound_name,
+                cal.concentration_unit,
+                c.weighting,
+                c.slope,
+                c.intercept,
+                c.r_squared_weighted,
+                c.lod,
+                c.loq
+            )
+        } else {
+            format!("{} | Calibration curve unavailable", cal.compound_name)
+        };
+        let co_str = match cal.max_blank_carryover_pct_of_lloq {
+            Some(v) => format!(
+                "Max Blank Carryover: {:.2}% of LLOQ ({})",
+                v,
+                if cal.carryover_passed { "PASS" } else { "FAIL" }
+            ),
+            None => "Blank Carryover: N/A".to_string(),
+        };
+        let _ = writeln!(
+            &mut content,
+            "0.06 0.09 0.16 rg BT /F1 8.5 Tf {:.1} {:.1} Td ({}) Tj ET",
+            ml + 8.0,
+            cur_y - 8.0,
+            pdf_escape(&cal_line)
+        );
+        let (cr, cg, cb) = if cal.carryover_passed {
+            (0.02, 0.48, 0.33)
+        } else {
+            (0.78, 0.12, 0.12)
+        };
+        let _ = writeln!(
+            &mut content,
+            "{cr:.2} {cg:.2} {cb:.2} rg BT /F1 8.2 Tf {:.1} {:.1} Td ({}) Tj ET",
+            ml + 8.0,
+            cur_y - 20.5,
+            pdf_escape(&co_str)
+        );
+        cur_y -= 42.0;
+    }
+
+    // Injection results table header
+    cur_y -= 6.0;
+    let _ = writeln!(
+        &mut content,
+        "0.12 0.31 0.47 rg {ml:.1} {:.1} {cw:.1} 18 re f",
+        cur_y - 14.0
+    );
+    let cols = [
+        (ml + 6.0, "Sample"),
+        (ml + 128.0, "Role"),
+        (ml + 196.0, "Compound"),
+        (ml + 286.0, "RT"),
+        (ml + 332.0, "Area"),
+        (ml + 398.0, "Dil"),
+        (ml + 432.0, "Calc Conc"),
+        (ml + 504.0, "Nominal"),
+        (ml + 566.0, "Acc %"),
+        (ml + 620.0, "Carry%"),
+        (ml + 668.0, "Status"),
+    ];
+    let _ = writeln!(&mut content, "1 1 1 rg");
+    for &(cx, label) in &cols {
+        let _ = writeln!(
+            &mut content,
+            "BT /F1 8.0 Tf {cx:.1} {:.1} Td ({label}) Tj ET",
+            cur_y - 10.0
+        );
+    }
+    cur_y -= 24.0;
+
+    let mut row_idx = 0usize;
+    for rr in &report.rows {
+        if !rr.enabled {
+            continue;
+        }
+        for m in &rr.measurements {
+            if cur_y < 120.0 {
+                break;
+            }
+            if row_idx % 2 == 1 {
+                let _ = writeln!(
+                    &mut content,
+                    "0.96 0.97 0.99 rg {ml:.1} {:.1} {cw:.1} 15 re f",
+                    cur_y - 4.0
+                );
+            }
+            let fmt_f = |o: Option<f64>, p: usize| -> String {
+                o.map(|v| format!("{v:.p$}")).unwrap_or_else(|| "-".into())
+            };
+            let vals = [
+                truncate_chars(&rr.sample_name, 20),
+                rr.role.as_str().to_string(),
+                truncate_chars(&m.compound_name, 14),
+                fmt_f(m.observed_rt_min, 2),
+                fmt_f(m.area, 4),
+                format!("{:.1}x", rr.dilution_factor),
+                fmt_f(m.dilution_corrected_conc, 2),
+                fmt_f(m.nominal_conc, 2),
+                fmt_f(m.accuracy_pct, 1),
+                fmt_f(m.carryover_pct_of_lloq, 1),
+            ];
+            let _ = writeln!(&mut content, "0.09 0.13 0.20 rg");
+            for (k, val) in vals.iter().enumerate() {
+                let _ = writeln!(
+                    &mut content,
+                    "BT /F1 7.8 Tf {:.1} {cur_y:.1} Td ({}) Tj ET",
+                    cols[k].0,
+                    pdf_escape(val)
+                );
+            }
+            let (sr, sg, sb, stxt) = if m.passed {
+                (0.02, 0.55, 0.36, "PASS")
+            } else {
+                (0.82, 0.12, 0.12, "FAIL")
+            };
+            let _ = writeln!(
+                &mut content,
+                "{sr:.2} {sg:.2} {sb:.2} rg BT /F1 7.8 Tf {:.1} {cur_y:.1} Td ({stxt}) Tj ET",
+                cols[10].0
+            );
+            cur_y -= 15.0;
+            row_idx += 1;
+        }
+    }
+
+    // Group precision summary box at bottom
+    if !report.group_summaries.is_empty() && cur_y > 60.0 {
+        cur_y -= 8.0;
+        let _ = writeln!(
+            &mut content,
+            "0.12 0.16 0.23 rg BT /F1 9.0 Tf {ml:.1} {cur_y:.1} Td (Group Replicate Precision Summary) Tj ET"
+        );
+        cur_y -= 13.0;
+        for gs in report.group_summaries.iter().take(6) {
+            if cur_y < 24.0 {
+                break;
+            }
+            let line = format!(
+                "{} [{}] | N={} | Mean={} | SD={} | %RSD={} | Pass={}/{}",
+                gs.group_label,
+                gs.compound_name,
+                gs.n,
+                gs.mean_conc.map(|v| format!("{v:.2}")).unwrap_or_else(|| "-".into()),
+                gs.sd_conc.map(|v| format!("{v:.3}")).unwrap_or_else(|| "-".into()),
+                gs.rsd_pct.map(|v| format!("{v:.2}%")).unwrap_or_else(|| "-".into()),
+                gs.passed_count,
+                gs.n
+            );
+            let _ = writeln!(
+                &mut content,
+                "0.22 0.27 0.35 rg BT /F1 7.8 Tf {ml:.1} {cur_y:.1} Td ({}) Tj ET",
+                pdf_escape(&line)
+            );
+            cur_y -= 12.0;
+        }
+    }
+
+    // Assemble PDF 1.4 objects
+    let mut pdf = Vec::with_capacity(content.len() + 1024);
+    pdf.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
+    let mut offsets: Vec<usize> = Vec::new();
+    let push_obj = |pdf: &mut Vec<u8>, offsets: &mut Vec<usize>, num: usize, body: &str| {
+        offsets.push(pdf.len());
+        let header = format!("{num} 0 obj\n{body}\nendobj\n");
+        pdf.extend_from_slice(header.as_bytes());
+    };
+    push_obj(&mut pdf, &mut offsets, 1, "<< /Type /Catalog /Pages 2 0 R >>");
+    push_obj(&mut pdf, &mut offsets, 2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    push_obj(
+        &mut pdf,
+        &mut offsets,
+        3,
+        &format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w:.0} {h:.0}] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>"
+        ),
+    );
+    push_obj(
+        &mut pdf,
+        &mut offsets,
+        4,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    );
+    push_obj(
+        &mut pdf,
+        &mut offsets,
+        5,
+        &format!(
+            "<< /Length {} >>\nstream\n{}endstream",
+            content.len(),
+            content
+        ),
+    );
+    let xref_offset = pdf.len();
+    let mut xref = format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1);
+    for off in &offsets {
+        let _ = writeln!(&mut xref, "{off:010} 00000 n ");
+    }
+    let _ = write!(
+        &mut xref,
+        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n",
+        offsets.len() + 1
+    );
+    pdf.extend_from_slice(xref.as_bytes());
+    Ok(pdf)
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i >= max_chars {
+            break;
+        }
+        out.push(ch);
+    }
+    out
 }
 
 /// Min-max bucket decimation returning ordered `(x, y)` indices preserving every narrow peak.

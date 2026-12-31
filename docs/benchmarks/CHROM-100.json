@@ -5,77 +5,77 @@
   "total_cases": 100,
   "passed_cases": 100,
   "failed_cases": 0,
-  "total_latency_ms": 176.534,
+  "total_latency_ms": 2064.479,
   "categories": [
     {
       "category": 1,
       "name": "Purification ZIP/.res & Dynamic Flow Integral + Injection Auto-Zero",
       "passed": 10,
       "total": 10,
-      "latency_ms": 37.979
+      "latency_ms": 512.725
     },
     {
       "category": 2,
       "name": "UV->Fraction Delay Volume, Pathlength/CV Hard-Refusal & Beer-Lambert Yield",
       "passed": 10,
       "total": 10,
-      "latency_ms": 2.77
+      "latency_ms": 19.602
     },
     {
       "category": 3,
       "name": "SEC K_av Apparent Globular MW + Void/Delayed Clamps + A260/A280 Buffer Guards",
       "passed": 10,
       "total": 10,
-      "latency_ms": 3.553
+      "latency_ms": 23.326
     },
     {
       "category": 4,
       "name": "Baselines (arPLS/AsLS/Blank) & Exponential Tangent Skim vs Perpendicular Drop",
       "passed": 10,
       "total": 10,
-      "latency_ms": 1.424
+      "latency_ms": 14.945
     },
     {
       "category": 5,
       "name": "Overflow-Proof erfcx EMG Fitting & Pharmacopeia Conventions",
       "passed": 10,
       "total": 10,
-      "latency_ms": 1.672
+      "latency_ms": 13.145
     },
     {
       "category": 6,
       "name": "Racemate-Verified Chiral %ee & QC Guardrails",
       "passed": 10,
       "total": 10,
-      "latency_ms": 50.85
+      "latency_ms": 637.737
     },
     {
       "category": 7,
       "name": "Multi-Run Biologics SEC Stress Overlay & Total Area Recovery Frit-Loss Catch",
       "passed": 10,
       "total": 10,
-      "latency_ms": 15.054
+      "latency_ms": 252.84
     },
     {
       "category": 8,
       "name": "3D PDA Spectral Homogeneity, >1.2 AU Saturation Guard & WLS Calibration",
       "passed": 10,
       "total": 10,
-      "latency_ms": 0.137
+      "latency_ms": 1.341
     },
     {
       "category": 9,
       "name": "ANDI-Chrom .cdf, Min-Max Pyramid, Vector SVG/PDF & OSI Handoffs",
       "passed": 10,
       "total": 10,
-      "latency_ms": 39.835
+      "latency_ms": 310.314
     },
     {
       "category": 10,
       "name": "Decompression-Bomb, Truncated CFB/ZIP/CDF, NaN/Inf, Zero-Flow & Closed-Vendor Security",
       "passed": 10,
       "total": 10,
-      "latency_ms": 14.547
+      "latency_ms": 160.141
     }
   ],
   "cases": [
@@ -85,7 +85,7 @@
       "category_name": "Purification ZIP/.res & Dynamic Flow Integral + Injection Auto-Zero",
       "name": "PurificationZipArchive f64le 6-channel + fractions",
       "passed": true,
-      "latency_us": 12516,
+      "latency_us": 149682,
       "detail": "parsed 61781 bytes, 6 curves, 48 fractions"
     },
     {
@@ -94,7 +94,7 @@
       "category_name": "Purification ZIP/.res & Dynamic Flow Integral + Injection Auto-Zero",
       "name": "PurificationZipArchive f32le binary precision",
       "passed": true,
-      "latency_us": 219,
+      "latency_us": 1512,
       "detail": "max f32le roundtrip error = 1.96e-8"
     },
     {
@@ -103,7 +103,7 @@
       "category_name": "Purification ZIP/.res & Dynamic Flow Integral + Injection Auto-Zero",
       "name": "Dynamic pressure-throttled flow integral V(t)=int F dt",
       "passed": true,
-      "latency_us": 4,
+      "latency_us": 12,
       "detail": "throttled V(12) = 6.1000 mL vs naive 10.0 mL"
     },
     {
@@ -112,7 +112,7 @@
       "category_name": "Purification ZIP/.res & Dynamic Flow Integral + Injection Auto-Zero",
       "name": "Injection auto-zero maps t_inj -> 0.0 and pre-inj < 0",
       "passed": true,
-      "latency_us": 2,
+      "latency_us": 6,
       "detail": "V(t_inj)=0.0e0, V(0)=-2.00 mL"
     },
     {
@@ -121,7 +121,7 @@
       "category_name": "Purification ZIP/.res & Dynamic Flow Integral + Injection Auto-Zero",
       "name": "Monotonic volume_to_time_min exact quadratic inversion",
       "passed": true,
-      "latency_us": 406,
+      "latency_us": 1690,
       "detail": "max round-trip error = 1.11e-16 min"
     },
     {
@@ -130,7 +130,7 @@
       "category_name": "Purification ZIP/.res & Dynamic Flow Integral + Injection Auto-Zero",
       "name": "TimeVolumeMap::with_injection_zero re-zeroing",
       "passed": true,
-      "latency_us": 0,
+      "latency_us": 7,
       "detail": "re-zeroed cleanly from 1.0 to 4.0 min"
     },
     {
@@ -139,7 +139,7 @@
       "category_name": "Purification ZIP/.res & Dynamic Flow Integral + Injection Auto-Zero",
       "name": "LegacyResCompound OLE2/CFB v3 parse & stream extraction",
       "passed": true,
-      "latency_us": 119,
+      "latency_us": 1090,
       "detail": "parsed 7168 byte CFB v3 .res archive"
     },
     {
@@ -148,7 +148,7 @@
       "category_name": "Purification ZIP/.res & Dynamic Flow Integral + Injection Auto-Zero",
       "name": "Tabular TSV multi-column + fraction annotation importer",
       "passed": true,
-      "latency_us": 52,
+      "latency_us": 210,
       "detail": "auto-detected TSV delimiter, 3 channels, 2 fractions"
     },
     {
@@ -157,7 +157,7 @@
       "category_name": "Purification ZIP/.res & Dynamic Flow Integral + Injection Auto-Zero",
       "name": "AllotropeAsm JSON chromatogram reader",
       "passed": true,
-      "latency_us": 31,
+      "latency_us": 211,
       "detail": "parsed Allotrope ASM datacube cleanly"
     },
     {
@@ -166,7 +166,7 @@
       "category_name": "Purification ZIP/.res & Dynamic Flow Integral + Injection Auto-Zero",
       "name": ".chrom JSON & .chromz ZIP round-trip + SHA-256 tamper catch",
       "passed": true,
-      "latency_us": 24630,
+      "latency_us": 358305,
       "detail": ".chromz size = 71932 bytes, SHA-256 verified"
     },
     {
@@ -175,7 +175,7 @@
       "category_name": "UV->Fraction Delay Volume, Pathlength/CV Hard-Refusal & Beer-Lambert Yield",
       "name": "normalize_to_cv hard-refuses None column_volume_ml",
       "passed": true,
-      "latency_us": 1,
+      "latency_us": 5,
       "detail": "hard-refused None CV (never defaulted to 1.0)"
     },
     {
@@ -184,7 +184,7 @@
       "category_name": "UV->Fraction Delay Volume, Pathlength/CV Hard-Refusal & Beer-Lambert Yield",
       "name": "normalize_to_cv hard-refuses <= 0 column_volume_ml",
       "passed": true,
-      "latency_us": 0,
+      "latency_us": 2,
       "detail": "hard-refused 0.0 mL CV"
     },
     {
@@ -193,7 +193,7 @@
       "category_name": "UV->Fraction Delay Volume, Pathlength/CV Hard-Refusal & Beer-Lambert Yield",
       "name": "normalize_to_cv exact division by confirmed CV",
       "passed": true,
-      "latency_us": 0,
+      "latency_us": 4,
       "detail": "24 mL column normalized exactly to [0.0, 0.5, 1.0, 1.5] CV"
     },
     {
@@ -202,7 +202,7 @@
       "category_name": "UV->Fraction Delay Volume, Pathlength/CV Hard-Refusal & Beer-Lambert Yield",
       "name": "compute_pool_yield hard-refuses unconfirmed flow-cell pathlength",
       "passed": true,
-      "latency_us": 312,
+      "latency_us": 1837,
       "detail": "hard-refused missing pathlength (never defaulted to 10.0 mm)"
     },
     {
@@ -211,7 +211,7 @@
       "category_name": "UV->Fraction Delay Volume, Pathlength/CV Hard-Refusal & Beer-Lambert Yield",
       "name": "compute_pool_yield hard-refuses missing eps280 or MW",
       "passed": true,
-      "latency_us": 293,
+      "latency_us": 1718,
       "detail": "hard-refused missing eps280 and missing MW"
     },
     {
@@ -220,7 +220,7 @@
       "category_name": "UV->Fraction Delay Volume, Pathlength/CV Hard-Refusal & Beer-Lambert Yield",
       "name": "Beer-Lambert exact analytical yield recovery (2.0 mm cell)",
       "passed": true,
-      "latency_us": 18,
+      "latency_us": 170,
       "detail": "recovered 2.000000 mg vs 2.000000 mg exact"
     },
     {
@@ -229,7 +229,7 @@
       "category_name": "UV->Fraction Delay Volume, Pathlength/CV Hard-Refusal & Beer-Lambert Yield",
       "name": "Beer-Lambert pathlength scaling (2 mm vs 5 mm vs 10 mm)",
       "passed": true,
-      "latency_us": 647,
+      "latency_us": 4887,
       "detail": "m(2mm)=6.355 mg, m(5mm)=2.542 mg, m(10mm)=1.271 mg"
     },
     {
@@ -238,7 +238,7 @@
       "category_name": "UV->Fraction Delay Volume, Pathlength/CV Hard-Refusal & Beer-Lambert Yield",
       "name": "Interactive UV->Fraction delay shifts fraction UV windows",
       "passed": true,
-      "latency_us": 405,
+      "latency_us": 2811,
       "detail": "A1 UV start: 2.00 mL (0 delay) -> 1.55 mL (0.45 mL delay)"
     },
     {
@@ -247,7 +247,7 @@
       "category_name": "UV->Fraction Delay Volume, Pathlength/CV Hard-Refusal & Beer-Lambert Yield",
       "name": "Demo 1 monomer pool C1-C4 delay-compensated yield",
       "passed": true,
-      "latency_us": 436,
+      "latency_us": 2843,
       "detail": "C1-C4 yield = 6.36 mg (3.18 mg/mL in 2.0 mL)"
     },
     {
@@ -256,7 +256,7 @@
       "category_name": "UV->Fraction Delay Volume, Pathlength/CV Hard-Refusal & Beer-Lambert Yield",
       "name": "mAU unit scaling & >1.2 AU saturation warning in pool yield",
       "passed": true,
-      "latency_us": 658,
+      "latency_us": 5325,
       "detail": "mAU identity verified and >1.2 AU saturation warning emitted"
     },
     {
@@ -265,7 +265,7 @@
       "category_name": "SEC K_av Apparent Globular MW + Void/Delayed Clamps + A260/A280 Buffer Guards",
       "name": "SEC K_av globular MW calibration + mandatory honest label",
       "passed": true,
-      "latency_us": 300,
+      "latency_us": 1888,
       "detail": "Apparent Globular MW (SEC-UV, Stokes-equivalent): 49.2 kDa (K_av=0.459, R2=1.0000)"
     },
     {
@@ -274,7 +274,7 @@
       "category_name": "SEC K_av Apparent Globular MW + Void/Delayed Clamps + A260/A280 Buffer Guards",
       "name": "SEC hard-clamp K_av <= 0.02 -> VoidExcludedAggregate",
       "passed": true,
-      "latency_us": 309,
+      "latency_us": 1820,
       "detail": "K_av=0.010 clamped to VoidExcludedAggregate (MW=None)"
     },
     {
@@ -283,7 +283,7 @@
       "category_name": "SEC K_av Apparent Globular MW + Void/Delayed Clamps + A260/A280 Buffer Guards",
       "name": "SEC hard-clamp negative K_av -> VoidExcludedAggregate",
       "passed": true,
-      "latency_us": 305,
+      "latency_us": 1775,
       "detail": "K_av=-0.030 clamped to VoidExcludedAggregate"
     },
     {
@@ -292,7 +292,7 @@
       "category_name": "SEC K_av Apparent Globular MW + Void/Delayed Clamps + A260/A280 Buffer Guards",
       "name": "SEC hard-clamp K_av > 1.02 -> DelayedElutionMatrixInteraction",
       "passed": true,
-      "latency_us": 293,
+      "latency_us": 1762,
       "detail": "K_av=1.060 clamped to DelayedElutionMatrixInteraction (MW=None)"
     },
     {
@@ -301,7 +301,7 @@
       "category_name": "SEC K_av Apparent Globular MW + Void/Delayed Clamps + A260/A280 Buffer Guards",
       "name": "SEC exact boundary K_av = 0.025 stays CalibratedGlobular",
       "passed": true,
-      "latency_us": 292,
+      "latency_us": 1729,
       "detail": "K_av=0.025 -> 969.9 kDa"
     },
     {
@@ -310,7 +310,7 @@
       "category_name": "SEC K_av Apparent Globular MW + Void/Delayed Clamps + A260/A280 Buffer Guards",
       "name": "Demo 1 monomer A260/A280 ~0.54 (clean protein)",
       "passed": true,
-      "latency_us": 404,
+      "latency_us": 2968,
       "detail": "monomer A260/A280 = 0.540 (NA flag=false)"
     },
     {
@@ -319,7 +319,7 @@
       "category_name": "SEC K_av Apparent Globular MW + Void/Delayed Clamps + A260/A280 Buffer Guards",
       "name": "Demo 1 void aggregate A260/A280 ~1.86 (NA flag true)",
       "passed": true,
-      "latency_us": 413,
+      "latency_us": 2910,
       "detail": "void aggregate A260/A280 = 1.859 (NA flag=true)"
     },
     {
@@ -328,7 +328,7 @@
       "category_name": "SEC K_av Apparent Globular MW + Void/Delayed Clamps + A260/A280 Buffer Guards",
       "name": "A260/A280 subtracts asymmetric buffer baselines on BOTH channels",
       "passed": true,
-      "latency_us": 421,
+      "latency_us": 2824,
       "detail": "baseline-corrected ratio = 0.540 despite +0.25/+0.05 AU offset"
     },
     {
@@ -337,7 +337,7 @@
       "category_name": "SEC K_av Apparent Globular MW + Void/Delayed Clamps + A260/A280 Buffer Guards",
       "name": "A260/A280 buffer interferent warnings (Imidazole, DTT, Triton, ATP)",
       "passed": true,
-      "latency_us": 411,
+      "latency_us": 2815,
       "detail": "emitted 4 explicit buffer interferent warnings"
     },
     {
@@ -346,7 +346,7 @@
       "category_name": "SEC K_av Apparent Globular MW + Void/Delayed Clamps + A260/A280 Buffer Guards",
       "name": "Clean PBS buffer produces zero A260/A280 warnings on pure protein",
       "passed": true,
-      "latency_us": 405,
+      "latency_us": 2835,
       "detail": "0 warnings on clean PBS pure monomer"
     },
     {
@@ -355,7 +355,7 @@
       "category_name": "Baselines (arPLS/AsLS/Blank) & Exponential Tangent Skim vs Perpendicular Drop",
       "name": "arPLS baseline recovers curved drift beneath multi-peak trace",
       "passed": true,
-      "latency_us": 603,
+      "latency_us": 6866,
       "detail": "arPLS curved baseline RMSE = 0.00296 AU"
     },
     {
@@ -364,7 +364,7 @@
       "category_name": "Baselines (arPLS/AsLS/Blank) & Exponential Tangent Skim vs Perpendicular Drop",
       "name": "Void-masked arPLS bridges cleanly across excipient artifact",
       "passed": true,
-      "latency_us": 322,
+      "latency_us": 3864,
       "detail": "void-masked arPLS max deviation = 0.00000 AU"
     },
     {
@@ -373,7 +373,7 @@
       "category_name": "Baselines (arPLS/AsLS/Blank) & Exponential Tangent Skim vs Perpendicular Drop",
       "name": "AsLS baseline removes linear drift beneath sharp peaks",
       "passed": true,
-      "latency_us": 101,
+      "latency_us": 1526,
       "detail": "AsLS baseline RMSE = 0.00111 AU"
     },
     {
@@ -382,7 +382,7 @@
       "category_name": "Baselines (arPLS/AsLS/Blank) & Exponential Tangent Skim vs Perpendicular Drop",
       "name": "RollingBall baseline tracks broad hump under narrow peak",
       "passed": true,
-      "latency_us": 16,
+      "latency_us": 147,
       "detail": "RollingBall at peak apex = 0.1002 AU (true hump 0.100)"
     },
     {
@@ -391,7 +391,7 @@
       "category_name": "Baselines (arPLS/AsLS/Blank) & Exponential Tangent Skim vs Perpendicular Drop",
       "name": "subtract_blank interpolates mismatched-grid blank cleanly",
       "passed": true,
-      "latency_us": 3,
+      "latency_us": 37,
       "detail": "exact mismatched-grid blank subtraction"
     },
     {
@@ -400,7 +400,7 @@
       "category_name": "Baselines (arPLS/AsLS/Blank) & Exponential Tangent Skim vs Perpendicular Drop",
       "name": "15:1 trailing rider: Exponential Tangent Skim vs Perp Drop",
       "passed": true,
-      "latency_us": 102,
+      "latency_us": 668,
       "detail": "true=0.0625, skim=0.0613 (err 0.0012) vs perp=0.0928 (err 0.0303)"
     },
     {
@@ -409,7 +409,7 @@
       "category_name": "Baselines (arPLS/AsLS/Blank) & Exponential Tangent Skim vs Perpendicular Drop",
       "name": "50:1 trailing rider: Exponential Tangent Skim accuracy",
       "passed": true,
-      "latency_us": 93,
+      "latency_us": 628,
       "detail": "true=0.0200, skim=0.0194 vs perp=0.0365"
     },
     {
@@ -418,7 +418,7 @@
       "category_name": "Baselines (arPLS/AsLS/Blank) & Exponential Tangent Skim vs Perpendicular Drop",
       "name": "100:1 trace rider: Tangent Skim & total area conservation",
       "passed": true,
-      "latency_us": 91,
+      "latency_us": 626,
       "detail": "100:1 true=0.0100, skim=0.0097 vs perp=0.0196, area conservation diff=1.1e-16"
     },
     {
@@ -427,7 +427,7 @@
       "category_name": "Baselines (arPLS/AsLS/Blank) & Exponential Tangent Skim vs Perpendicular Drop",
       "name": "auto_tangent_skim=false still sets rider_skim_recommended=true",
       "passed": true,
-      "latency_us": 74,
+      "latency_us": 474,
       "detail": "PerpDrop emitted rider_skim_recommended=true warning"
     },
     {
@@ -436,7 +436,7 @@
       "category_name": "Baselines (arPLS/AsLS/Blank) & Exponential Tangent Skim vs Perpendicular Drop",
       "name": "Baseline-resolved peaks stay BaselineResolved with 0 skim warnings",
       "passed": true,
-      "latency_us": 19,
+      "latency_us": 109,
       "detail": "2 baseline-resolved peaks, 0 spurious skim triggers"
     },
     {
@@ -445,7 +445,7 @@
       "category_name": "Overflow-Proof erfcx EMG Fitting & Pharmacopeia Conventions",
       "name": "erfcx(z) accuracy across [0, 50] to < 1e-13",
       "passed": true,
-      "latency_us": 1,
+      "latency_us": 6,
       "detail": "erfcx max abs error = 1.92e-15"
     },
     {
@@ -454,7 +454,7 @@
       "category_name": "Overflow-Proof erfcx EMG Fitting & Pharmacopeia Conventions",
       "name": "eval_emg overflow-proof at extreme Gaussian limit sigma/tau=1e5",
       "passed": true,
-      "latency_us": 1,
+      "latency_us": 3,
       "detail": "sigma/tau=1e5 EMG=9.973557 matches Gaussian=9.973557 (0 NaN/Inf)"
     },
     {
@@ -463,7 +463,7 @@
       "category_name": "Overflow-Proof erfcx EMG Fitting & Pharmacopeia Conventions",
       "name": "eval_emg overflow-proof at extreme tailing & far tails",
       "passed": true,
-      "latency_us": 4,
+      "latency_us": 7,
       "detail": "zero NaN/Inf across x in [-50, 1000] with tau/sigma=100"
     },
     {
@@ -472,7 +472,7 @@
       "category_name": "Overflow-Proof erfcx EMG Fitting & Pharmacopeia Conventions",
       "name": "fit_emg_peak recovers asymmetric EMG params (R2 > 0.999)",
       "passed": true,
-      "latency_us": 596,
+      "latency_us": 4477,
       "detail": "R2=1.000000, area=1.8000 (true 1.8), tau=0.2200 (true 0.22)"
     },
     {
@@ -481,7 +481,7 @@
       "category_name": "Overflow-Proof erfcx EMG Fitting & Pharmacopeia Conventions",
       "name": "fit_emg_peak recovers nearly symmetric Gaussian peak",
       "passed": true,
-      "latency_us": 934,
+      "latency_us": 7592,
       "detail": "Gaussian-limit EMG fit R2=1.000000, area=1.0000"
     },
     {
@@ -490,7 +490,7 @@
       "category_name": "Overflow-Proof erfcx EMG Fitting & Pharmacopeia Conventions",
       "name": "USP <621> Harmonized N=5.54(tR/W0.5)^2 & explicit badge",
       "passed": true,
-      "latency_us": 18,
+      "latency_us": 187,
       "detail": "N=2496.6 (exact 2497.7), badge verified"
     },
     {
@@ -499,7 +499,7 @@
       "category_name": "Overflow-Proof erfcx EMG Fitting & Pharmacopeia Conventions",
       "name": "USP Legacy Tangent N=16(tR/Wb)^2 & Rs=2dt/(Wb1+Wb2)",
       "passed": true,
-      "latency_us": 36,
+      "latency_us": 199,
       "detail": "USP Legacy Rs=2.496 (exact 2.500), N=2491.9"
     },
     {
@@ -508,7 +508,7 @@
       "category_name": "Overflow-Proof erfcx EMG Fitting & Pharmacopeia Conventions",
       "name": "Foley-Dorsey EMG N_FD=41.7(tR/W0.1)^2/(As+1.25)",
       "passed": true,
-      "latency_us": 17,
+      "latency_us": 118,
       "detail": "N_FD=2510.4, As@10%=1.000"
     },
     {
@@ -517,7 +517,7 @@
       "category_name": "Overflow-Proof erfcx EMG Fitting & Pharmacopeia Conventions",
       "name": "Symmetric Gaussian yields T@5%~1.00, As@10%~1.00 & aligned N",
       "passed": true,
-      "latency_us": 27,
+      "latency_us": 221,
       "detail": "Gaussian N: USP621=2497, Legacy=2492, FD=2510"
     },
     {
@@ -526,7 +526,7 @@
       "category_name": "Overflow-Proof erfcx EMG Fitting & Pharmacopeia Conventions",
       "name": "Tailing EMG peak has T@5%>1.3, As@10%>1.5 and N_FD < N_621",
       "passed": true,
-      "latency_us": 38,
+      "latency_us": 335,
       "detail": "T@5%=2.00, As@10%=2.65, N_621=1319 vs N_FD=462"
     },
     {
@@ -535,7 +535,7 @@
       "category_name": "Racemate-Verified Chiral %ee & QC Guardrails",
       "name": "Demo 2 chiral_rider_butterfly recovers 97.2% ee & certified=true",
       "passed": true,
-      "latency_us": 5037,
+      "latency_us": 57502,
       "detail": "ee=97.30% (true 97.2%), Rs=2.61, certified=true"
     },
     {
@@ -544,7 +544,7 @@
       "category_name": "Racemate-Verified Chiral %ee & QC Guardrails",
       "name": "Demo 2 proves Perp Drop errs > 2.5% ee while Tangent Skim recovers truth",
       "passed": true,
-      "latency_us": 4610,
+      "latency_us": 54258,
       "detail": "Perp-drop=93.97% (err 3.23%) vs Skim=97.30% (err 0.10%)"
     },
     {
@@ -553,7 +553,7 @@
       "category_name": "Racemate-Verified Chiral %ee & QC Guardrails",
       "name": "Missing racemate sets certified=false with warning",
       "passed": true,
-      "latency_us": 2437,
+      "latency_us": 29581,
       "detail": "certified=false when racemate absent"
     },
     {
@@ -562,7 +562,7 @@
       "category_name": "Racemate-Verified Chiral %ee & QC Guardrails",
       "name": "Racemate asymmetry > 2.0% (52:48) fails QC guardrail",
       "passed": true,
-      "latency_us": 4111,
+      "latency_us": 53018,
       "detail": "52:48 racemate (4.00% ee) blocked certification"
     },
     {
@@ -571,7 +571,7 @@
       "category_name": "Racemate-Verified Chiral %ee & QC Guardrails",
       "name": "Borderline 50.5:49.5 (1.0% ee) racemate passes QC",
       "passed": true,
-      "latency_us": 4115,
+      "latency_us": 55723,
       "detail": "racemate ee=1.00% passed certification"
     },
     {
@@ -580,7 +580,7 @@
       "category_name": "Racemate-Verified Chiral %ee & QC Guardrails",
       "name": "Low resolution Rs < 1.5 blocks certification with warning",
       "passed": true,
-      "latency_us": 3327,
+      "latency_us": 87042,
       "detail": "Rs=0.84 < 1.5 blocked certification"
     },
     {
@@ -589,7 +589,7 @@
       "category_name": "Racemate-Verified Chiral %ee & QC Guardrails",
       "name": "Exact chiral identity er_major + er_minor = 100 & er_major - er_minor = ee",
       "passed": true,
-      "latency_us": 5645,
+      "latency_us": 54195,
       "detail": "er and ee algebraic identities exact to 1e-12"
     },
     {
@@ -598,7 +598,7 @@
       "category_name": "Racemate-Verified Chiral %ee & QC Guardrails",
       "name": "Chiral convention switching propagates explicit badge",
       "passed": true,
-      "latency_us": 16389,
+      "latency_us": 195911,
       "detail": "all 3 Pharmacopeia badges propagate cleanly"
     },
     {
@@ -607,7 +607,7 @@
       "category_name": "Racemate-Verified Chiral %ee & QC Guardrails",
       "name": "Reversed elution order (minor first, major second) yields exact %ee",
       "passed": true,
-      "latency_us": 1739,
+      "latency_us": 16489,
       "detail": "reversed enantiomers ee=80.01% (true 80.0%)"
     },
     {
@@ -616,7 +616,7 @@
       "category_name": "Racemate-Verified Chiral %ee & QC Guardrails",
       "name": "50:50 racemate analyzed as sample gives ~0% ee",
       "passed": true,
-      "latency_us": 3440,
+      "latency_us": 34018,
       "detail": "50:50 racemate ee=0.0000%, certified=true"
     },
     {
@@ -625,7 +625,7 @@
       "category_name": "Multi-Run Biologics SEC Stress Overlay & Total Area Recovery Frit-Loss Catch",
       "name": "Demo 3 T0 reference has 100% area recovery and >95% monomer",
       "passed": true,
-      "latency_us": 1,
+      "latency_us": 7,
       "detail": "T0 Monomer=97.50%, HMW=1.50%, Recovery=100.0%"
     },
     {
@@ -634,7 +634,7 @@
       "category_name": "Multi-Run Biologics SEC Stress Overlay & Total Area Recovery Frit-Loss Catch",
       "name": "Demo 3 Run 6 catches 18% insoluble column-frit precipitation (<90%)",
       "passed": true,
-      "latency_us": 0,
+      "latency_us": 2,
       "detail": "Run 6 Total Area Recovery = 82.00% vs T0 (frit-loss flag=true)"
     },
     {
@@ -643,7 +643,7 @@
       "category_name": "Multi-Run Biologics SEC Stress Overlay & Total Area Recovery Frit-Loss Catch",
       "name": "Demo 3 Runs 1-5 remain >= 90% recovery without false alarm",
       "passed": true,
-      "latency_us": 1,
+      "latency_us": 19,
       "detail": "Runs 1-5 cleanly >= 90% recovery"
     },
     {
@@ -652,7 +652,7 @@
       "category_name": "Multi-Run Biologics SEC Stress Overlay & Total Area Recovery Frit-Loss Catch",
       "name": "Blank subtraction + excipient masking eliminates histidine/PS80 peak",
       "passed": true,
-      "latency_us": 1,
+      "latency_us": 2,
       "detail": "T0 LMW = 1.00% (0.28 AU excipient cleanly masked)"
     },
     {
@@ -661,7 +661,7 @@
       "category_name": "Multi-Run Biologics SEC Stress Overlay & Total Area Recovery Frit-Loss Catch",
       "name": "Progressive HMW growth tracked from T0 through Day 21",
       "passed": true,
-      "latency_us": 6,
+      "latency_us": 20,
       "detail": "HMW trajectory: 1.5% -> 2.8% -> 4.8% -> 7.9% -> 11.5%"
     },
     {
@@ -670,7 +670,7 @@
       "category_name": "Multi-Run Biologics SEC Stress Overlay & Total Area Recovery Frit-Loss Catch",
       "name": "%HMW + %Monomer + %LMW == 100.0% across all 6 SEC runs",
       "passed": true,
-      "latency_us": 2,
+      "latency_us": 5,
       "detail": "mass-balance sum == 100.0% across all 6 runs"
     },
     {
@@ -679,7 +679,7 @@
       "category_name": "Multi-Run Biologics SEC Stress Overlay & Total Area Recovery Frit-Loss Catch",
       "name": "SEC retention drift tracks progressive +0.04 min shift",
       "passed": true,
-      "latency_us": 0,
+      "latency_us": 1,
       "detail": "Run 6 retention drift = +0.040 min vs T0"
     },
     {
@@ -688,7 +688,7 @@
       "category_name": "Multi-Run Biologics SEC Stress Overlay & Total Area Recovery Frit-Loss Catch",
       "name": "Custom recovery alert threshold (96%) catches Run 5 (95%)",
       "passed": true,
-      "latency_us": 7549,
+      "latency_us": 171060,
       "detail": "Run 5 (95.0%) flagged under 96% threshold"
     },
     {
@@ -697,7 +697,7 @@
       "category_name": "Multi-Run Biologics SEC Stress Overlay & Total Area Recovery Frit-Loss Catch",
       "name": "Excipient mask works even when formulation blank is omitted",
       "passed": true,
-      "latency_us": 7494,
+      "latency_us": 81723,
       "detail": "Run 6 recovery without blank = 82.0%"
     },
     {
@@ -706,7 +706,7 @@
       "category_name": "Multi-Run Biologics SEC Stress Overlay & Total Area Recovery Frit-Loss Catch",
       "name": "Biological vs technical replicate IDs preserved across SEC overlay",
       "passed": true,
-      "latency_us": 0,
+      "latency_us": 1,
       "detail": "lot-A/lot-B bio replicates & inj-01..06 tech IDs preserved"
     },
     {
@@ -715,7 +715,7 @@
       "category_name": "3D PDA Spectral Homogeneity, >1.2 AU Saturation Guard & WLS Calibration",
       "name": "3D PDA >1.2 AU saturation guard triggers on 1.45+ AU apex",
       "passed": true,
-      "latency_us": 34,
+      "latency_us": 327,
       "detail": "max_abs=1.48 AU triggered saturation guard"
     },
     {
@@ -724,7 +724,7 @@
       "category_name": "3D PDA Spectral Homogeneity, >1.2 AU Saturation Guard & WLS Calibration",
       "name": "3D PDA catches co-eluting shifted-chromophore impurity",
       "passed": true,
-      "latency_us": 35,
+      "latency_us": 339,
       "detail": "min_sim=0.8214, max_angle=34.78 deg -> impurity flagged"
     },
     {
@@ -733,7 +733,7 @@
       "category_name": "3D PDA Spectral Homogeneity, >1.2 AU Saturation Guard & WLS Calibration",
       "name": "3D PDA clean unsaturated reference peak passes homogeneity",
       "passed": true,
-      "latency_us": 30,
+      "latency_us": 302,
       "detail": "clean peak min_sim=1.000000, max_abs=0.54 AU -> PASS"
     },
     {
@@ -742,7 +742,7 @@
       "category_name": "3D PDA Spectral Homogeneity, >1.2 AU Saturation Guard & WLS Calibration",
       "name": "PDA carries honest label & permanent co-eluting isomer caveat",
       "passed": true,
-      "latency_us": 29,
+      "latency_us": 301,
       "detail": "mandatory PDA label and permanent isomer caveat verified"
     },
     {
@@ -751,7 +751,7 @@
       "category_name": "3D PDA Spectral Homogeneity, >1.2 AU Saturation Guard & WLS Calibration",
       "name": "1/x^2 WLS beats OLS dramatically at low 0.5 ng/mL LOQ",
       "passed": true,
-      "latency_us": 4,
+      "latency_us": 19,
       "detail": "0.5 ng/mL LOQ abs rel err: 1/x^2=0.20% vs OLS=433.3%"
     },
     {
@@ -760,7 +760,7 @@
       "category_name": "3D PDA Spectral Homogeneity, >1.2 AU Saturation Guard & WLS Calibration",
       "name": "1/x WLS improves low-end accuracy over OLS",
       "passed": true,
-      "latency_us": 1,
+      "latency_us": 7,
       "detail": "1/x LOQ err=5.90% vs OLS=433.3%"
     },
     {
@@ -769,7 +769,7 @@
       "category_name": "3D PDA Spectral Homogeneity, >1.2 AU Saturation Guard & WLS Calibration",
       "name": "ISTD response ratio compensates for +/-15% injection volume drift",
       "passed": true,
-      "latency_us": 0,
+      "latency_us": 26,
       "detail": "ISTD ratio eliminated +/-15% injection volume drift (R2=1.000000)"
     },
     {
@@ -778,7 +778,7 @@
       "category_name": "3D PDA Spectral Homogeneity, >1.2 AU Saturation Guard & WLS Calibration",
       "name": "ICH Q2(R2) exact LOQ/LOD = 10/3.3 ratio & finite positive values",
       "passed": true,
-      "latency_us": 2,
+      "latency_us": 10,
       "detail": "LOD=0.0417 ng/mL, LOQ=0.1263 ng/mL (ratio=3.030303)"
     },
     {
@@ -787,7 +787,7 @@
       "category_name": "3D PDA Spectral Homogeneity, >1.2 AU Saturation Guard & WLS Calibration",
       "name": "predict_concentration recovers unknown QC sample within <3%",
       "passed": true,
-      "latency_us": 1,
+      "latency_us": 6,
       "detail": "predicted 25.138 ng/mL vs 25.000 ng/mL (0.55% err)"
     },
     {
@@ -796,7 +796,7 @@
       "category_name": "3D PDA Spectral Homogeneity, >1.2 AU Saturation Guard & WLS Calibration",
       "name": "Calibration rejects <3 levels or non-positive concentrations",
       "passed": true,
-      "latency_us": 1,
+      "latency_us": 4,
       "detail": "rejected <3 levels and conc=0 cleanly"
     },
     {
@@ -805,7 +805,7 @@
       "category_name": "ANDI-Chrom .cdf, Min-Max Pyramid, Vector SVG/PDF & OSI Handoffs",
       "name": "AndiChromCdf NetCDF-3 CDF-1 (classic 32-bit) round-trip",
       "passed": true,
-      "latency_us": 40,
+      "latency_us": 405,
       "detail": "CDF-1 parsed 1312 bytes, 200 pts, 1 peak"
     },
     {
@@ -814,7 +814,7 @@
       "category_name": "ANDI-Chrom .cdf, Min-Max Pyramid, Vector SVG/PDF & OSI Handoffs",
       "name": "AndiChromCdf NetCDF-3 CDF-2 (64-bit offset) round-trip",
       "passed": true,
-      "latency_us": 25,
+      "latency_us": 283,
       "detail": "CDF-2 (64-bit) parsed 1336 bytes cleanly"
     },
     {
@@ -823,7 +823,7 @@
       "category_name": "ANDI-Chrom .cdf, Min-Max Pyramid, Vector SVG/PDF & OSI Handoffs",
       "name": "NativeWave1MzmlAdapter parses zlib 64-bit & raw 32-bit mzML",
       "passed": true,
-      "latency_us": 256,
+      "latency_us": 2353,
       "detail": "parsed zlib-64bit TIC & raw-32bit EIC from mzML"
     },
     {
@@ -832,7 +832,7 @@
       "category_name": "ANDI-Chrom .cdf, Min-Max Pyramid, Vector SVG/PDF & OSI Handoffs",
       "name": "MinMaxPyramid lossless spike preservation over 200k points",
       "passed": true,
-      "latency_us": 11793,
+      "latency_us": 37612,
       "detail": "200k pts -> 784 viewport pts, exact max=9.99 & min=-0.42 preserved"
     },
     {
@@ -841,7 +841,7 @@
       "category_name": "ANDI-Chrom .cdf, Min-Max Pyramid, Vector SVG/PDF & OSI Handoffs",
       "name": "Semantic osi.panel.svg/1 layers + firewall pass for all 3 figure types",
       "passed": true,
-      "latency_us": 12391,
+      "latency_us": 135721,
       "detail": "all 3 semantic SVGs (48181, 28454, 59499 bytes) passed firewall"
     },
     {
@@ -850,7 +850,7 @@
       "category_name": "ANDI-Chrom .cdf, Min-Max Pyramid, Vector SVG/PDF & OSI Handoffs",
       "name": "Deterministic pure-Rust Vector PDF 1.4 structural validity",
       "passed": true,
-      "latency_us": 9701,
+      "latency_us": 64954,
       "detail": "3 valid Vector PDF 1.4 documents (14929, 27876, 70880 bytes)"
     },
     {
@@ -859,7 +859,7 @@
       "category_name": "ANDI-Chrom .cdf, Min-Max Pyramid, Vector SVG/PDF & OSI Handoffs",
       "name": "OSI Handoff: import_pstash_construct preserves unconfirmed pathlength",
       "passed": true,
-      "latency_us": 374,
+      "latency_us": 1831,
       "detail": "pStash MW/eps280/sequenceId imported; pathlength stayed honestly None"
     },
     {
@@ -868,7 +868,7 @@
       "category_name": "ANDI-Chrom .cdf, Min-Max Pyramid, Vector SVG/PDF & OSI Handoffs",
       "name": "OSI Handoff v2: export_pixelogy_gel_manifest",
       "passed": true,
-      "latency_us": 1208,
+      "latency_us": 7868,
       "detail": "Pixelogy handoff: 7 lanes, C1 est=44.0 ug/lane"
     },
     {
@@ -877,7 +877,7 @@
       "category_name": "ANDI-Chrom .cdf, Min-Max Pyramid, Vector SVG/PDF & OSI Handoffs",
       "name": "OSI Handoff v2: SigCurve kinetics & FigSmith panel envelopes",
       "passed": true,
-      "latency_us": 3101,
+      "latency_us": 28935,
       "detail": "SigCurve & FigSmith osi-handoff-v2 envelopes verified"
     },
     {
@@ -886,7 +886,7 @@
       "category_name": "ANDI-Chrom .cdf, Min-Max Pyramid, Vector SVG/PDF & OSI Handoffs",
       "name": "ChromSession thread-safety, undo/redo & osi-app.v2 manifest",
       "passed": true,
-      "latency_us": 946,
+      "latency_us": 30352,
       "detail": "ChromSession undo/redo, 4-thread concurrency, and osi-app.v2.json verified"
     },
     {
@@ -895,7 +895,7 @@
       "category_name": "Decompression-Bomb, Truncated CFB/ZIP/CDF, NaN/Inf, Zero-Flow & Closed-Vendor Security",
       "name": "ZIP decompression bomb rejected with DecompressionBomb",
       "passed": true,
-      "latency_us": 14428,
+      "latency_us": 159158,
       "detail": "4 MB high-ratio ZIP bomb blocked cleanly"
     },
     {
@@ -904,7 +904,7 @@
       "category_name": "Decompression-Bomb, Truncated CFB/ZIP/CDF, NaN/Inf, Zero-Flow & Closed-Vendor Security",
       "name": "ZIP path traversal (../../etc/passwd) rejected",
       "passed": true,
-      "latency_us": 7,
+      "latency_us": 63,
       "detail": "ZIP path traversal '../../passwd' blocked"
     },
     {
@@ -913,7 +913,7 @@
       "category_name": "Decompression-Bomb, Truncated CFB/ZIP/CDF, NaN/Inf, Zero-Flow & Closed-Vendor Security",
       "name": "Truncated ZIP archive returns typed error (zero panic)",
       "passed": true,
-      "latency_us": 4,
+      "latency_us": 23,
       "detail": "truncated ZIP rejected cleanly"
     },
     {
@@ -922,7 +922,7 @@
       "category_name": "Decompression-Bomb, Truncated CFB/ZIP/CDF, NaN/Inf, Zero-Flow & Closed-Vendor Security",
       "name": "OLE2/CFB cyclic FAT sector chain triggers CfbCycleDetected",
       "passed": true,
-      "latency_us": 43,
+      "latency_us": 439,
       "detail": "CFB self-looping FAT cycle caught immediately without infinite loop"
     },
     {
@@ -931,7 +931,7 @@
       "category_name": "Decompression-Bomb, Truncated CFB/ZIP/CDF, NaN/Inf, Zero-Flow & Closed-Vendor Security",
       "name": "Truncated OLE2/CFB .res archive rejected safely",
       "passed": true,
-      "latency_us": 6,
+      "latency_us": 73,
       "detail": "truncated CFB rejected cleanly"
     },
     {
@@ -940,7 +940,7 @@
       "category_name": "Decompression-Bomb, Truncated CFB/ZIP/CDF, NaN/Inf, Zero-Flow & Closed-Vendor Security",
       "name": "Truncated NetCDF-3 .cdf archive rejected safely",
       "passed": true,
-      "latency_us": 20,
+      "latency_us": 141,
       "detail": "truncated ANDI-Chrom .cdf rejected cleanly"
     },
     {
@@ -949,7 +949,7 @@
       "category_name": "Decompression-Bomb, Truncated CFB/ZIP/CDF, NaN/Inf, Zero-Flow & Closed-Vendor Security",
       "name": "XML DTD/ENTITY bomb and excessive depth blocked",
       "passed": true,
-      "latency_us": 11,
+      "latency_us": 85,
       "detail": "XML DTD/ENTITY and 80-deep nesting bombs blocked"
     },
     {
@@ -958,7 +958,7 @@
       "category_name": "Decompression-Bomb, Truncated CFB/ZIP/CDF, NaN/Inf, Zero-Flow & Closed-Vendor Security",
       "name": "NaN and Inf rejected in binary curves and CSV tables",
       "passed": true,
-      "latency_us": 20,
+      "latency_us": 110,
       "detail": "NaN and Inf rejected with ChromIoError::NonFiniteData"
     },
     {
@@ -967,7 +967,7 @@
       "category_name": "Decompression-Bomb, Truncated CFB/ZIP/CDF, NaN/Inf, Zero-Flow & Closed-Vendor Security",
       "name": "Zero-flow profile rejected & SVG firewall blocks XSS/external images",
       "passed": true,
-      "latency_us": 5,
+      "latency_us": 39,
       "detail": "ZeroFlow rejected and 3 SVG firewall XSS/image payloads blocked"
     },
     {
@@ -976,7 +976,7 @@
       "category_name": "Decompression-Bomb, Truncated CFB/ZIP/CDF, NaN/Inf, Zero-Flow & Closed-Vendor Security",
       "name": "ClosedVendorBridge detects .raw, .wiff, .wiff2, .d & magic header",
       "passed": true,
-      "latency_us": 3,
+      "latency_us": 10,
       "detail": "all 4 closed vendor extensions + binary magic rejected with mzML guidance"
     }
   ]

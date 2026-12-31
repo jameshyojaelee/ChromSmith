@@ -169,6 +169,7 @@ fn chiral_racemate_rt_mismatch_refuses_certification_and_seconds_supported() {
             column: ColumnMetadata::default(),
             sample: SampleMetadata::default(),
             posture_notice: POSTURE_NOTICE.into(),
+            integration_overrides: None,
         }
     };
 
@@ -259,6 +260,7 @@ fn pool_yield_continuous_baseline_no_sawtooth_across_multi_fractions() {
         },
         sample: SampleMetadata::default(),
         posture_notice: POSTURE_NOTICE.into(),
+        integration_overrides: None,
     };
 
     // Splitting [12, 16] into 4 sub-fractions must give the EXACT same integrated area as 1 fraction!

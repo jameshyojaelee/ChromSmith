@@ -200,6 +200,7 @@ mod tests {
                 ..SampleMetadata::default()
             },
             posture_notice: POSTURE_NOTICE.into(),
+            integration_overrides: None,
         }
     }
 

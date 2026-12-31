@@ -111,6 +111,13 @@ fn main() -> ExitCode {
                 cmd_real_trace_dsp(Path::new(&args[2]))
             }
         }
+        "ms-oracle" => {
+            if args.len() < 3 {
+                Err("ms-oracle requires <ms_cases.json>".to_string())
+            } else {
+                cmd_ms_oracle(Path::new(&args[2]))
+            }
+        }
         other => Err(format!("unknown command: {other}")),
     };
     match res {
@@ -594,6 +601,7 @@ fn cmd_dsp_oracle(cases_path: &Path) -> Result<(), String> {
             ..SampleMetadata::default()
         },
         posture_notice: POSTURE_NOTICE.to_string(),
+        integration_overrides: None,
     };
     let zero_base = vec![0.0_f64; inp.purif_x.len()];
     let pool_yield_explicit = compute_pool_yield(
@@ -640,6 +648,7 @@ fn cmd_dsp_oracle(cases_path: &Path) -> Result<(), String> {
             column: ColumnMetadata::default(),
             sample: SampleMetadata::default(),
             posture_notice: POSTURE_NOTICE.to_string(),
+            integration_overrides: None,
         })
     };
     let chiral_sample = make_chiral("chiral-sample", inp.chiral_sample_y.clone())?;
@@ -791,6 +800,77 @@ fn cmd_real_trace_dsp(cases_path: &Path) -> Result<(), String> {
         }));
     }
 
+    println!("{}", serde_json::to_string(&out).map_err(|e| e.to_string())?);
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+struct MsOracleInput {
+    zstd_path: String,
+    ms_files: Vec<MsOracleFileCase>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MsOracleFileCase {
+    id: String,
+    path: String,
+    ms1_scan: usize,
+    ms2_scan: usize,
+    eic_mz: f64,
+    eic_ppm: f64,
+}
+
+fn cmd_ms_oracle(cases_path: &Path) -> Result<(), String> {
+    let raw = fs::read_to_string(cases_path).map_err(|e| e.to_string())?;
+    let inp: MsOracleInput = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    let limits = IoLimits::default();
+
+    let zstd_spec = OsiIndexedMzmlAdapter
+        .read_ms_spectrum_from_file(Path::new(&inp.zstd_path), 0, usize::MAX, &limits)
+        .map_err(|e| format!("zstd spectrum decode failed: {e}"))?;
+
+    let mut ms_files_out = Vec::with_capacity(inp.ms_files.len());
+    for c in &inp.ms_files {
+        let p = Path::new(&c.path);
+        let scans = OsiIndexedMzmlAdapter
+            .list_ms_scans_from_file(p, &limits)
+            .map_err(|e| format!("{}: list_ms_scans: {e}", c.id))?;
+        let ms1_count = scans.iter().filter(|s| s.ms_level == 1).count();
+        let ms2_count = scans.iter().filter(|s| s.ms_level == 2).count();
+
+        let ms1_spec = OsiIndexedMzmlAdapter
+            .read_ms_spectrum_from_file(p, c.ms1_scan, usize::MAX, &limits)
+            .map_err(|e| format!("{}: read_ms_spectrum({}): {e}", c.id, c.ms1_scan))?;
+        let ms1_int_sum: f64 = ms1_spec.intensities.iter().copied().sum();
+
+        let ms2_spec = OsiIndexedMzmlAdapter
+            .read_ms_spectrum_from_file(p, c.ms2_scan, usize::MAX, &limits)
+            .map_err(|e| format!("{}: read_ms_spectrum({}): {e}", c.id, c.ms2_scan))?;
+
+        let eic = OsiIndexedMzmlAdapter
+            .extract_eic_channel_from_file(p, c.eic_mz, c.eic_ppm, &limits)
+            .map_err(|e| format!("{}: extract_eic: {e}", c.id))?;
+        let eic_y_sum: f64 = eic.y.iter().copied().sum();
+
+        ms_files_out.push(json!({
+            "id": c.id,
+            "total_ms_scans": scans.len(),
+            "ms1_count": ms1_count,
+            "ms2_count": ms2_count,
+            "ms1_total_peaks": ms1_spec.total_peaks,
+            "ms1_int_sum": ms1_int_sum,
+            "ms2_precursor_mz": ms2_spec.header.precursor_mz,
+            "ms2_isolation_window_target_mz": ms2_spec.header.isolation_window_target_mz,
+            "ms2_collision_energy_ev": ms2_spec.header.collision_energy_ev,
+            "eic_n_points": eic.x.len(),
+            "eic_y_sum": eic_y_sum,
+        }));
+    }
+
+    let out = json!({
+        "zstd_spectrum": zstd_spec,
+        "ms_files": ms_files_out,
+    });
     println!("{}", serde_json::to_string(&out).map_err(|e| e.to_string())?);
     Ok(())
 }

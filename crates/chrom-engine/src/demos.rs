@@ -1,4 +1,11 @@
-use chrom_dsp::{CalibrationLevel, EmgParams, SecOverlayConfig, SecStandardPoint, eval_emg};
+use std::collections::HashMap;
+
+use chrom_dsp::{
+    BaselineMethod, CalibrationLevel, CalibrationWeighting, EmgParams, InjectionRole,
+    MethodConvention, ProcessingMethod, SecOverlayConfig, SecStandardPoint, SequenceInjectionRow,
+    TargetCompoundSpec, eval_emg,
+};
+use chrom_io::{MsScanHeader, MsSpectrumView, analyze_formula_and_match_spectrum};
 use chrom_model::{
     AxisUnit, ChannelKind, ChromChannel, ChromRun, ColumnMetadata, DelayVolumeConfig, FractionMark,
     Modality, POSTURE_NOTICE, PdaMatrixData, RunEvent, RunEventKind, SampleMetadata, TimeVolumeMap,
@@ -8,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ChromEngineError;
 
-/// Identifiers for the 5 built-in deterministic dirty wet-lab demo datasets.
+/// Identifiers for the 6 built-in deterministic dirty wet-lab demo datasets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DemoDatasetId {
@@ -17,6 +24,7 @@ pub enum DemoDatasetId {
     IggSec6RunStress,
     PdaCoelutingSaturation,
     Wls6PointCalibration,
+    AnalyticalSequenceBatch,
 }
 
 impl DemoDatasetId {
@@ -27,6 +35,7 @@ impl DemoDatasetId {
             Self::IggSec6RunStress => "igg_sec_6run_stress",
             Self::PdaCoelutingSaturation => "pda_coeluting_saturation",
             Self::Wls6PointCalibration => "wls_6point_calibration",
+            Self::AnalyticalSequenceBatch => "analytical_sequence_batch",
         }
     }
 
@@ -37,6 +46,7 @@ impl DemoDatasetId {
             "igg_sec_6run_stress" => Ok(Self::IggSec6RunStress),
             "pda_coeluting_saturation" => Ok(Self::PdaCoelutingSaturation),
             "wls_6point_calibration" => Ok(Self::Wls6PointCalibration),
+            "analytical_sequence_batch" => Ok(Self::AnalyticalSequenceBatch),
             other => Err(ChromEngineError::UnknownDemo(other.to_string())),
         }
     }
@@ -95,7 +105,15 @@ pub struct WlsDemoBundle {
     pub true_intercept: f64,
 }
 
-/// List all 5 built-in deterministic dirty wet-lab demo datasets.
+/// Complete bundle for Demo 6 (`analytical_sequence_batch`).
+#[derive(Debug, Clone)]
+pub struct AnalyticalSequenceDemoBundle {
+    pub runs: Vec<ChromRun>,
+    pub method: ProcessingMethod,
+    pub rows: Vec<SequenceInjectionRow>,
+}
+
+/// List all 6 built-in deterministic dirty wet-lab demo datasets.
 pub fn list_demos() -> Vec<DemoDescriptor> {
     vec![
         DemoDescriptor {
@@ -122,9 +140,9 @@ pub fn list_demos() -> Vec<DemoDescriptor> {
         DemoDescriptor {
             id: DemoDatasetId::PdaCoelutingSaturation,
             slug: DemoDatasetId::PdaCoelutingSaturation.as_str().into(),
-            title: "3D PDA Saturation Guard (>1.45 AU) & Co-Eluting Chromophore Impurity".into(),
+            title: "3D PDA Saturation Guard (>1.45 AU) & Co-Eluting Chromophore + HRMS MS1/MS2".into(),
             modality: Modality::AnalyticalHplc,
-            highlights: "200-360 nm PDA matrix with a 1.45 AU saturated apex, a co-eluting shifted-chromophore shoulder, and a clean reference peak".into(),
+            highlights: "200-360 nm PDA matrix with a 1.45 AU saturated apex, co-eluting shifted-chromophore shoulder, clean reference peak, and paired Caffeine/Theobromine HRMS MS1/MS2 spectra".into(),
         },
         DemoDescriptor {
             id: DemoDatasetId::Wls6PointCalibration,
@@ -132,6 +150,13 @@ pub fn list_demos() -> Vec<DemoDescriptor> {
             title: "6-Point Heteroscedastic Bioanalytical Calibration + ISTD".into(),
             modality: Modality::AnalyticalHplc,
             highlights: "0.5-1000 ng/mL calibration series with constant %RSD demonstrating 1/x^2 WLS accuracy at LOQ vs OLS".into(),
+        },
+        DemoDescriptor {
+            id: DemoDatasetId::AnalyticalSequenceBatch,
+            slug: DemoDatasetId::AnalyticalSequenceBatch.as_str().into(),
+            title: "12-Injection Analytical HPLC-UV+ISTD Sequence Batch (Blanks, Cal 0.5-200, QCs, Unknowns)".into(),
+            modality: Modality::AnalyticalHplc,
+            highlights: "Pre/post carryover blanks, 5-point 1/x^2 WLS calibration with ISTD, QC Low/High (+/-15%), duplicate unknowns + 5x dilution check, and realistic gradient/RT drift".into(),
         },
     ]
 }
@@ -151,6 +176,7 @@ pub fn load_demo_runs(id: DemoDatasetId) -> Vec<ChromRun> {
         }
         DemoDatasetId::PdaCoelutingSaturation => vec![demo_pda_coeluting_saturation().run],
         DemoDatasetId::Wls6PointCalibration => vec![demo_wls_6point_calibration().run],
+        DemoDatasetId::AnalyticalSequenceBatch => default_analytical_sequence_bundle().runs,
     }
 }
 
@@ -401,6 +427,7 @@ pub fn demo_his_sec_protein_purification() -> PurificationDemoBundle {
             is_racemate: false,
         },
         posture_notice: POSTURE_NOTICE.to_string(),
+        integration_overrides: None,
     };
 
     let sec_standards = vec![
@@ -526,6 +553,7 @@ pub fn demo_chiral_rider_butterfly() -> ChiralDemoBundle {
             ..SampleMetadata::default()
         },
         posture_notice: POSTURE_NOTICE.to_string(),
+        integration_overrides: None,
     };
 
     let sample = ChromRun {
@@ -557,6 +585,7 @@ pub fn demo_chiral_rider_butterfly() -> ChiralDemoBundle {
             ..SampleMetadata::default()
         },
         posture_notice: POSTURE_NOTICE.to_string(),
+        integration_overrides: None,
     };
 
     ChiralDemoBundle {
@@ -629,6 +658,7 @@ pub fn demo_igg_sec_6run_stress() -> SecStressDemoBundle {
             ..SampleMetadata::default()
         },
         posture_notice: POSTURE_NOTICE.to_string(),
+        integration_overrides: None,
     };
 
     // (id, label, bio_rep, tech_inj, hmw_area, mono_area, lmw_area)
@@ -714,6 +744,7 @@ pub fn demo_igg_sec_6run_stress() -> SecStressDemoBundle {
                 ..SampleMetadata::default()
             },
             posture_notice: POSTURE_NOTICE.to_string(),
+            integration_overrides: None,
         });
     }
 
@@ -821,6 +852,7 @@ pub fn demo_pda_coeluting_saturation() -> PdaDemoBundle {
             ..SampleMetadata::default()
         },
         posture_notice: POSTURE_NOTICE.to_string(),
+        integration_overrides: None,
     };
 
     PdaDemoBundle {
@@ -922,6 +954,7 @@ pub fn demo_wls_6point_calibration() -> WlsDemoBundle {
             ..SampleMetadata::default()
         },
         posture_notice: POSTURE_NOTICE.to_string(),
+        integration_overrides: None,
     };
 
     WlsDemoBundle {
@@ -934,4 +967,441 @@ pub fn demo_wls_6point_calibration() -> WlsDemoBundle {
 
 fn deterministic_noise(t: f64, amp: f64) -> f64 {
     amp * ((t * 37.3).sin() * 0.6 + (t * 89.7).cos() * 0.4)
+}
+
+/// Demo 6: Deterministic 12-injection HPLC-UV + ISTD analytical sequence batch
+/// (`Blank_Pre`, `Cal_1..5` across 0.5–200 ng/mL, `QC_Low`, `Unknown_A_Rep1`, `Unknown_A_Rep2`,
+/// `Unknown_5x_Dil`, `QC_High`, `Blank_Post`) with realistic gradient drift, subtle RT shift,
+/// heteroscedastic noise, and a ready-to-run [`ProcessingMethod`] + [`SequenceInjectionRow`] table.
+pub fn default_analytical_sequence_bundle() -> AnalyticalSequenceDemoBundle {
+    let n = 501usize;
+    let t_max = 10.0_f64;
+    let times: Vec<f64> = (0..n).map(|i| (i as f64) * t_max / ((n - 1) as f64)).collect();
+    let tv = TimeVolumeMap::from_constant_flow(0.0, t_max, 0.6, 0.0).unwrap();
+
+    // True response ratio: (analyte_area / istd_area) = 0.0005 + 0.024 * conc_ng_ml
+    // Keep istd_area ~ 0.12 so even Cal_1 (0.5 ng/mL -> analyte_area ~ 0.0015) and Cal_5 (200 ng/mL -> ~0.576)
+    // remain cleanly above automatic peak detection height thresholds relative to each run's max apex!
+    let true_slope = 0.024_f64;
+    let true_intercept = 0.0004_f64;
+
+    struct InjSpec {
+        run_id: &'static str,
+        sample_name: &'static str,
+        role: InjectionRole,
+        group: &'static str,
+        nominal_conc: Option<f64>,
+        injected_conc: f64,
+        dilution: f64,
+        is_lloq: bool,
+        istd_scale: f64,
+        rel_jitter: f64,
+    }
+
+    let specs = [
+        InjSpec {
+            run_id: "seq-01-blank-pre",
+            sample_name: "Blank_Pre",
+            role: InjectionRole::Blank,
+            group: "Blanks",
+            nominal_conc: None,
+            injected_conc: 0.0,
+            dilution: 1.0,
+            is_lloq: false,
+            istd_scale: 0.0,
+            rel_jitter: 1.0,
+        },
+        InjSpec {
+            run_id: "seq-02-cal-1",
+            sample_name: "Cal_1_LLOQ",
+            role: InjectionRole::Calibrant,
+            group: "Calibrants",
+            nominal_conc: Some(0.5),
+            injected_conc: 0.5,
+            dilution: 1.0,
+            is_lloq: true,
+            istd_scale: 1.01,
+            rel_jitter: 1.018,
+        },
+        InjSpec {
+            run_id: "seq-03-cal-2",
+            sample_name: "Cal_2",
+            role: InjectionRole::Calibrant,
+            group: "Calibrants",
+            nominal_conc: Some(2.0),
+            injected_conc: 2.0,
+            dilution: 1.0,
+            is_lloq: false,
+            istd_scale: 0.985,
+            rel_jitter: 0.986,
+        },
+        InjSpec {
+            run_id: "seq-04-cal-3",
+            sample_name: "Cal_3",
+            role: InjectionRole::Calibrant,
+            group: "Calibrants",
+            nominal_conc: Some(10.0),
+            injected_conc: 10.0,
+            dilution: 1.0,
+            is_lloq: false,
+            istd_scale: 1.02,
+            rel_jitter: 1.011,
+        },
+        InjSpec {
+            run_id: "seq-05-cal-4",
+            sample_name: "Cal_4",
+            role: InjectionRole::Calibrant,
+            group: "Calibrants",
+            nominal_conc: Some(50.0),
+            injected_conc: 50.0,
+            dilution: 1.0,
+            is_lloq: false,
+            istd_scale: 0.992,
+            rel_jitter: 0.988,
+        },
+        InjSpec {
+            run_id: "seq-06-cal-5",
+            sample_name: "Cal_5",
+            role: InjectionRole::Calibrant,
+            group: "Calibrants",
+            nominal_conc: Some(200.0),
+            injected_conc: 200.0,
+            dilution: 1.0,
+            is_lloq: false,
+            istd_scale: 1.005,
+            rel_jitter: 1.016,
+        },
+        InjSpec {
+            run_id: "seq-07-qc-low",
+            sample_name: "QC_Low",
+            role: InjectionRole::Qc,
+            group: "QC_Low",
+            nominal_conc: Some(1.5),
+            injected_conc: 1.5,
+            dilution: 1.0,
+            is_lloq: false,
+            istd_scale: 1.015,
+            rel_jitter: 0.975,
+        },
+        InjSpec {
+            run_id: "seq-08-unk-a-rep1",
+            sample_name: "Unknown_A_Rep1",
+            role: InjectionRole::Unknown,
+            group: "Unknown_A",
+            nominal_conc: None,
+            injected_conc: 24.2,
+            dilution: 1.0,
+            is_lloq: false,
+            istd_scale: 0.98,
+            rel_jitter: 1.008,
+        },
+        InjSpec {
+            run_id: "seq-09-unk-a-rep2",
+            sample_name: "Unknown_A_Rep2",
+            role: InjectionRole::Unknown,
+            group: "Unknown_A",
+            nominal_conc: None,
+            injected_conc: 24.6,
+            dilution: 1.0,
+            is_lloq: false,
+            istd_scale: 1.03,
+            rel_jitter: 0.992,
+        },
+        InjSpec {
+            run_id: "seq-10-unk-5x-dil",
+            sample_name: "Unknown_5x_Dil",
+            role: InjectionRole::Unknown,
+            group: "Unknown_A",
+            nominal_conc: None,
+            injected_conc: 4.88,
+            dilution: 5.0,
+            is_lloq: false,
+            istd_scale: 0.995,
+            rel_jitter: 1.004,
+        },
+        InjSpec {
+            run_id: "seq-11-qc-high",
+            sample_name: "QC_High",
+            role: InjectionRole::Qc,
+            group: "QC_High",
+            nominal_conc: Some(150.0),
+            injected_conc: 150.0,
+            dilution: 1.0,
+            is_lloq: false,
+            istd_scale: 0.972,
+            rel_jitter: 1.022,
+        },
+        InjSpec {
+            run_id: "seq-12-blank-post",
+            sample_name: "Blank_Post",
+            role: InjectionRole::Blank,
+            group: "Blanks",
+            nominal_conc: None,
+            // ~4% of LLOQ carryover (0.02 ng/mL equivalent -> well below 20% acceptance cap)
+            injected_conc: 0.02,
+            dilution: 1.0,
+            is_lloq: false,
+            istd_scale: 0.0,
+            rel_jitter: 1.0,
+        },
+    ];
+
+    let mut runs = Vec::with_capacity(specs.len());
+    let mut rows = Vec::with_capacity(specs.len());
+
+    for (idx, s) in specs.iter().enumerate() {
+        let rt_drift = (idx as f64 - 5.5) * 0.005; // realistic +/- 0.03 min retention drift
+        let istd_area = 0.14 * s.istd_scale;
+        let analyte_area = if s.injected_conc > 0.0 {
+            let base_istd = if istd_area > 0.0 { istd_area } else { 0.14 };
+            let ratio = (true_intercept + true_slope * s.injected_conc) * s.rel_jitter;
+            if s.role == InjectionRole::Blank {
+                // Pure tiny post-QC carryover area (~4% of LLOQ)
+                (true_slope * s.injected_conc) * 0.14
+            } else {
+                ratio * base_istd
+            }
+        } else {
+            0.0
+        };
+
+        let phase = (idx as f64) * 1.37;
+        let y: Vec<f64> = times
+            .iter()
+            .map(|&t| {
+                // Gentle gradient baseline drift + subtle heteroscedastic noise
+                let base = 0.004 + 0.0007 * t + 0.00004 * (t - 4.0).powi(2);
+                let pk_a = if analyte_area > 0.0 {
+                    eval_emg(
+                        t,
+                        EmgParams {
+                            area: analyte_area,
+                            mu: 4.46 + rt_drift,
+                            sigma: 0.085,
+                            tau: 0.035,
+                        },
+                    )
+                } else {
+                    0.0
+                };
+                let pk_istd = if istd_area > 0.0 {
+                    eval_emg(
+                        t,
+                        EmgParams {
+                            area: istd_area,
+                            mu: 6.76 + rt_drift * 1.1,
+                            sigma: 0.090,
+                            tau: 0.038,
+                        },
+                    )
+                } else {
+                    0.0
+                };
+                let noise = deterministic_noise(t + phase, 0.00004);
+                (base + pk_a + pk_istd + noise).max(0.0)
+            })
+            .collect();
+
+        runs.push(ChromRun {
+            id: s.run_id.into(),
+            title: format!("Sequence Inj {:02}: {}", idx + 1, s.sample_name),
+            raw_sha256: sha256_hex(format!("chromsmith-demo-seq-{}-v1", s.run_id).as_bytes()),
+            modality: Modality::AnalyticalHplc,
+            channels: vec![ChromChannel {
+                id: "uv254".into(),
+                name: "UV 254 nm".into(),
+                kind: ChannelKind::UvAbsorbance {
+                    wavelength_nm: 254.0,
+                },
+                x_unit: AxisUnit::Minutes,
+                y_unit: "AU".into(),
+                x: times.clone(),
+                y,
+                pda: None,
+            }],
+            fractions: Vec::new(),
+            events: Vec::new(),
+            time_volume_map: tv.clone(),
+            delay_config: DelayVolumeConfig::default(),
+            column: ColumnMetadata {
+                name: Some("C18 Bioanalytical 100x2.1 mm 1.8 um".into()),
+                chemistry: Some("Reversed-phase C18".into()),
+                ..ColumnMetadata::default()
+            },
+            sample: SampleMetadata {
+                sample_id: s.run_id.into(),
+                name: s.sample_name.into(),
+                is_blank: s.role == InjectionRole::Blank,
+                ..SampleMetadata::default()
+            },
+            posture_notice: POSTURE_NOTICE.to_string(),
+            integration_overrides: None,
+        });
+
+        rows.push(SequenceInjectionRow {
+            run_id: s.run_id.into(),
+            sample_name: s.sample_name.into(),
+            role: s.role,
+            group_label: Some(s.group.into()),
+            nominal_conc: s.nominal_conc,
+            nominal_conc_by_compound: HashMap::new(),
+            dilution_factor: s.dilution,
+            is_lloq: s.is_lloq,
+            enabled: true,
+        });
+    }
+
+    let method = ProcessingMethod {
+        format_version: chrom_dsp::CHROM_METHOD_FORMAT_VERSION.to_string(),
+        name: "HPLC-UV Bioanalytical Quantitation + ISTD (0.5-200 ng/mL)".into(),
+        description: "Deterministic 12-injection sequence method with 1/x^2 WLS calibration, ISTD normalization, +/-15% QC (+/-20% LLOQ), and <=20% LLOQ blank carryover.".into(),
+        baseline_method: BaselineMethod::ArPls {
+            lambda: 1e5,
+            max_iter: 40,
+            tol: 1e-4,
+        },
+        convention: MethodConvention::Usp621Harmonized,
+        auto_tangent_skim: true,
+        calibration_weighting: CalibrationWeighting::InvX2,
+        targets: vec![
+            TargetCompoundSpec {
+                name: "Analyte_A".into(),
+                expected_rt_min: 4.50,
+                rt_tolerance_min: 0.25,
+                is_istd: false,
+                istd_name: Some("ISTD_D5".into()),
+                concentration_unit: "ng/mL".into(),
+                channel_id: Some("uv254".into()),
+            },
+            TargetCompoundSpec {
+                name: "ISTD_D5".into(),
+                expected_rt_min: 6.80,
+                rt_tolerance_min: 0.25,
+                is_istd: true,
+                istd_name: None,
+                concentration_unit: "ng/mL".into(),
+                channel_id: Some("uv254".into()),
+            },
+        ],
+        qc_acceptance_pct: 15.0,
+        lloq_acceptance_pct: 20.0,
+        max_carryover_pct_of_lloq: 20.0,
+        min_resolution_rs: None,
+        max_tailing_5pct: Some(2.0),
+        min_plates_n: Some(1500.0),
+        posture_notice: POSTURE_NOTICE.to_string(),
+    };
+
+    AnalyticalSequenceDemoBundle { runs, method, rows }
+}
+
+/// Build realistic synthetic HRMS MS1 & MS2 spectra paired with `demo_pda_coeluting_saturation`
+/// (Caffeine `C8H10N4O2` `[M+H]+ 195.0877` + exact `13C`/`15N`/`18O` isotope envelope via
+/// `osi_ms_core`, Caffeine MS2 fragments `138.0662` & `110.0713`, plus co-eluting Theobromine
+/// `181.0720` and oxidized impurity `211.0826`).
+pub fn demo_pda_hrms_spectra() -> Vec<MsSpectrumView> {
+    let caff_mh = analyze_formula_and_match_spectrum("C8H10N4O2", Some("[M+H]+"), None, 10.0)
+        .map(|r| r.isotope_envelope)
+        .unwrap_or_else(|_| vec![(195.0877, 100.0), (196.0906, 10.3), (197.0928, 0.9)]);
+    let caff_mna = analyze_formula_and_match_spectrum("C8H10N4O2", Some("[M+Na]+"), None, 10.0)
+        .map(|r| r.isotope_envelope)
+        .unwrap_or_else(|_| vec![(217.0696, 100.0)]);
+    let theo_mh = analyze_formula_and_match_spectrum("C7H8N4O2", Some("[M+H]+"), None, 10.0)
+        .map(|r| r.isotope_envelope)
+        .unwrap_or_else(|_| vec![(181.0720, 100.0), (182.0749, 9.2)]);
+    let imp_mh = analyze_formula_and_match_spectrum("C8H10N4O3", Some("[M+H]+"), None, 10.0)
+        .map(|r| r.isotope_envelope)
+        .unwrap_or_else(|_| vec![(211.0826, 100.0), (212.0855, 10.4)]);
+
+    let build_scan = |index: usize,
+                      id: &str,
+                      ms_level: u8,
+                      rt: f64,
+                      precursor: Option<f64>,
+                      iso: Option<f64>,
+                      ce: Option<f64>,
+                      mut pairs: Vec<(f64, f64)>|
+     -> MsSpectrumView {
+        pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let tic: f64 = pairs.iter().map(|(_, i)| *i).sum();
+        let bp = pairs
+            .iter()
+            .copied()
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        let total_peaks = pairs.len();
+        let (mz, intensities): (Vec<f64>, Vec<f64>) = pairs.into_iter().unzip();
+        MsSpectrumView {
+            header: MsScanHeader {
+                index,
+                id: id.to_string(),
+                ms_level,
+                retention_time_min: rt,
+                polarity: "positive".into(),
+                representation: "centroid".into(),
+                tic,
+                base_peak_mz: bp.map(|p| p.0),
+                base_peak_intensity: bp.map(|p| p.1),
+                precursor_mz: precursor,
+                isolation_window_target_mz: iso,
+                collision_energy_ev: ce,
+            },
+            mz,
+            intensities,
+            total_peaks,
+            truncated: false,
+        }
+    };
+
+    // Scan 0: MS1 at Peak 1 apex (3.70 min) - Caffeine [M+H]+ & [M+Na]+ (high intensity)
+    let mut s0 = vec![(138.0662, 12_500.0), (149.0233, 8_200.0)];
+    for &(m, rel) in &caff_mh {
+        s0.push((m, rel * 18_500.0));
+    }
+    for &(m, rel) in &caff_mna {
+        s0.push((m, rel * 2_400.0));
+    }
+
+    // Scan 1: MS2 of Caffeine [M+H]+ 195.0877 at 3.72 min (CE 30 eV)
+    let s1 = vec![
+        (83.0604, 14_200.0),
+        (110.0713, 62_400.0),
+        (123.0427, 21_800.0),
+        (138.0662, 148_000.0),
+        (195.0877, 34_500.0),
+    ];
+
+    // Scan 2: MS1 at Peak 2 co-eluting shoulder (6.25 min) - Caffeine + Theobromine + Oxidized impurity
+    let mut s2 = vec![(149.0233, 4_100.0)];
+    for &(m, rel) in &caff_mh {
+        s2.push((m, rel * 7_800.0));
+    }
+    for &(m, rel) in &theo_mh {
+        s2.push((m, rel * 5_600.0));
+    }
+    for &(m, rel) in &imp_mh {
+        s2.push((m, rel * 4_200.0));
+    }
+
+    // Scan 3: MS2 of Theobromine [M+H]+ 181.0720 at 6.42 min (CE 28 eV)
+    let s3 = vec![
+        (108.0556, 26_000.0),
+        (135.0665, 31_400.0),
+        (138.0662, 74_200.0),
+        (163.0614, 48_900.0),
+        (181.0720, 19_500.0),
+    ];
+
+    // Scan 4: MS1 at Peak 3 clean reference apex (8.70 min) - Clean Caffeine [M+H]+
+    let mut s4 = vec![(149.0233, 2_100.0)];
+    for &(m, rel) in &caff_mh {
+        s4.push((m, rel * 6_400.0));
+    }
+
+    vec![
+        build_scan(0, "scan=1", 1, 3.70, None, None, None, s0),
+        build_scan(1, "scan=2", 2, 3.72, Some(195.0877), Some(195.09), Some(30.0), s1),
+        build_scan(2, "scan=3", 1, 6.25, None, None, None, s2),
+        build_scan(3, "scan=4", 2, 6.42, Some(181.0720), Some(181.07), Some(28.0), s3),
+        build_scan(4, "scan=5", 1, 8.70, None, None, None, s4),
+    ]
 }

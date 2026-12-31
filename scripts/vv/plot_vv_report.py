@@ -123,7 +123,7 @@ def plot_public_corpus_parse_parity(verdict: dict) -> None:
     csv_ok = p12["tabular_csv"]["phase2_after"]["parity_ok"]
 
     categories = [
-        f"Authentic Instrument Files\n({cs['authentic_instrument_parity_verified']}/{cs['authentic_instrument_files']}; 2 honest gaps*)",
+        f"Authentic Instrument Files\n({cs['authentic_instrument_parity_verified']}/{cs['authentic_instrument_files']}; 1 empty fixture*)",
         f"Overall Positive Verified\n({cs['positive_parity_verified']}/{cs['positive_chromatography_files']}, {cs['total_positive_series_compared']} series)",
         f"Negative Edge Rejected\n({cs['negative_rejected_cleanly']}/{cs['negative_edge_files']}, 0 panics)",
         f"ANDI CDF Oracle Parity\n({cdf_ok}/{cdf_tot}, <1e-6 vs netCDF4)",
@@ -168,7 +168,7 @@ def plot_public_corpus_parse_parity(verdict: dict) -> None:
     fig.text(
         0.5,
         0.015,
-        "*Remaining 2 mzML non-parses are structured errors (0 panics): Zstandard MS:1003780 codec gap in upstream osi-ms-core, and an intentionally empty <run></run> test fixture.",
+        "*Remaining 1 mzML non-parse is an intentionally empty <run></run> broken-index test fixture (openms_indexed_2_broken) returning structured MissingRequiredSeries (0 panics); Zstd MS:1003780/1003781 now PASSES.",
         ha="center",
         fontsize=7.9,
         color=SLATE,

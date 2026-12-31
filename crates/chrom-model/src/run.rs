@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::edits::RunIntegrationOverrides;
 use crate::error::ChromModelError;
 use crate::time_volume::TimeVolumeMap;
 
@@ -317,6 +318,8 @@ pub struct ChromRun {
     pub column: ColumnMetadata,
     pub sample: SampleMetadata,
     pub posture_notice: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub integration_overrides: Option<RunIntegrationOverrides>,
 }
 
 impl ChromRun {
@@ -371,10 +374,14 @@ impl ChromRun {
         })
     }
 
-    /// Validate that all channels in the run contain finite, well-formed data.
+    /// Validate that all channels and optional manual integration overrides in the run contain
+    /// finite, well-formed data.
     pub fn validate_finite(&self) -> Result<(), ChromModelError> {
         for ch in &self.channels {
             ch.validate_finite()?;
+        }
+        if let Some(ov) = &self.integration_overrides {
+            ov.validate_finite()?;
         }
         Ok(())
     }

@@ -31,6 +31,7 @@ fn base_run() -> ChromRun {
         column: ColumnMetadata::default(),
         sample: SampleMetadata::default(),
         posture_notice: POSTURE_NOTICE.into(),
+        integration_overrides: None,
     }
 }
 

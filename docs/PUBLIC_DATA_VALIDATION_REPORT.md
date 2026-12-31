@@ -9,18 +9,18 @@
 
 ## 1. Executive Summary
 
-ChromSmith was independently audited and verified against **54 unique, deduplicated (0 duplicate SHA-256) strictly permissive public chromatography files** (`126.84 MiB` = **43 authentic instrument exports** + **6 open-source synthetic fixtures** + **5 negative/edge containers**), alongside **synthetic and real-trace DSP differential oracles** (`scipy`, `numpy`, `pybaselines`, `netCDF4`, `pyteomics`, `pymzml.ms_numpress`, `olefile`). **Every parsed positive file (47/47) is verified numerically (`compared >= 1`, 175 total series compared, 0 vacuous passes).**
+ChromSmith was independently audited and verified against **54 unique, deduplicated (0 duplicate SHA-256) strictly permissive public chromatography files** (`126.84 MiB` = **43 authentic instrument exports** + **6 open-source synthetic fixtures** + **5 negative/edge containers**), alongside **synthetic and real-trace DSP differential oracles** (`scipy`, `numpy`, `pybaselines`, `netCDF4`, `pyteomics`, `pymzml.ms_numpress`, `olefile`). **Every parsed positive file (48/48) is verified numerically (`compared >= 1`, 176 total series compared, 0 vacuous passes).**
 
 | Gate / Verification Dimension | Result | Evidence |
 | --- | --- | --- |
-| **Overall Positive Public Files Parsed & Verified** | **47 / 49 (95.9%)** | 100% parity across ANDI CDF (10/10), Allotrope ASM (5/5, 51/51 cubes), FPLC ZIP (5/5, 50/50 curves), CSV/TSV (11/11); 16/18 mzML (2 honest structured rejections) |
-| **Authentic Instrument Exports Only (`provenance_kind = instrument`)** | **41 / 43 (95.3%)** | Separates authentic lab exports (41/43) from open synthetic fixtures (6/6) |
-| **Non-Vacuous Series Numerically Cross-Checked** | **175 / 175 series (0 vacuous)** | Every parsed positive file (`47/47`) enforced `compared >= 1` on `n_points` & `y_sum` vs independent Python oracles |
+| **Overall Positive Public Files Parsed & Verified** | **48 / 49 (98.0%)** | 100% parity across ANDI CDF (10/10), Allotrope ASM (5/5, 51/51 cubes), FPLC ZIP (5/5, 50/50 curves), CSV/TSV (11/11); 17/18 mzML (2 honest structured rejections) |
+| **Authentic Instrument Exports Only (`provenance_kind = instrument`)** | **42 / 43 (97.7%)** | Separates authentic lab exports (42/43) from open synthetic fixtures (6/6) |
+| **Non-Vacuous Series Numerically Cross-Checked** | **176 / 176 series (0 vacuous)** | Every parsed positive file (`48/48`) enforced `compared >= 1` on `n_points` & `y_sum` vs independent Python oracles |
 | **Negative / Edge Real Files Rejected Cleanly** | **5 / 5 (100.0%)** | Zero panics; authentic OLE2/CFB v3 streams matched `olefile` stream-for-stream before clean rejection |
-| **Panics & Non-Finite (`NaN`/`Inf`) Outputs** | **0 Panics / 0 NaN/Inf** | Full 54-file corpus (`126.84 MiB`) parsed in **1.83 s** wall time, **138.7 MiB** peak RSS |
+| **Panics & Non-Finite (`NaN`/`Inf`) Outputs** | **0 Panics / 0 NaN/Inf** | Full 54-file corpus (`126.84 MiB`) parsed in **2.42 s** wall time, **138.6 MiB** peak RSS |
 | **Synthetic DSP Differential Oracle (10 Models)** | **Exact (`erfcx` `6.15e-16`, `eval_emg` `1.21e-15`)** | `erfcx`, `eval_emg`, `fit_emg_peak`, WLS `1/x^2` + ICH Q2(R2) $s_{b_0}$ LOD/LOQ, SEC $K_{av}$, USP `<621>`, 3D PDA, Beer–Lambert |
 | **Real-Trace DSP Differential Oracle (5 Files)** | **Area diff `<= 9.13e-16`** | Real HPLC `.cdf`, DAD CSV, UTF-16LE FPLC/SEC CSV, FPLC `.zip`, and LC-MS TIC + 3,424×123 3D PDA `.mzML` vs `pybaselines` & `scipy` |
-| **Workspace Tests + Security Regressions + `CHROM-100`** | **100% PASS (`100 / 100 PASS (176.5 ms)`)** | Full workspace test suite + adversarial SVG firewall, parser DoS/OOM, unit & DSP regressions |
+| **Workspace Tests + Security Regressions + `CHROM-100`** | **100% PASS (`100 / 100 PASS (271.4 ms)`)** | Full workspace test suite + adversarial SVG firewall, parser DoS/OOM, unit & DSP regressions |
 | **Clippy / Cargo-Deny / Tauri Metadata / IP Gate** | **ALL PASS (0 warnings, 0 IP hits)** | Zero `unsafe_code`, MIT-only deps, clean IP scan across all tracked files |
 
 ![ChromSmith Clean-Room Parser Verification](benchmarks/public_corpus_parse_parity.png)
@@ -33,18 +33,17 @@ ChromSmith was independently audited and verified against **54 unique, deduplica
 
 | Input Format Family | Phase 1 Baseline | Hardened Result | Independent Python Oracle Parity (`compared >= 1`) | Key Real-Data Fixes Landed |
 | --- | :---: | :---: | :---: | --- |
-| **`mzML` (LC-MS, SRM, 3D PDA)** | 15 / 18 | **16 / 18** | **16 / 16** parsed (all channels incl. Numpress, MS1 TIC, 3,424×123 3D PDA) | Added `MS:1000804` + `MS:1000617` 3D PDA extractor preserving authentic `MS:1000515` units (`MS:1000131` detector counts vs `AU`), `parse_file`/`parse_bytes` parity, broken `<indexedmzML>` offset fallback, cumulative decompression & ratio caps |
+| **`mzML` (LC-MS, SRM, 3D PDA, Zstd)** | 15 / 18 | **17 / 18** | **17 / 17** parsed (incl. Zstd `MS:1003780/1003781`, Numpress, MS1 TIC, 3,424×123 3D PDA) | Added pure-Rust `ruzstd` Zstd & byte-shuffled Zstd codec (`MS:1003780..1003785`), fast streaming MS1/MS2 scan indexer & dynamic EIC, `MS:1000804` + `MS:1000617` 3D PDA extractor preserving authentic `MS:1000515` units, broken `<indexedmzML>` offset fallback, cumulative decompression & ratio caps |
 | **ANDI NetCDF-3 (`.cdf`)** | 3 / 10 | **10 / 10 (100%)** | **10 / 10** (`< 1e-6` vs `netCDF4`) | NetCDF-3 unlimited/record dimension striding (unpadded single-var vs 4-byte multi-var), `_FillValue` kept `0.0` (unshifted by `add_offset`), checked overflow guards, pre-allocation EOF bounds check, ANDI-MS (E1948) |
 | **Allotrope ASM (`.json`)** | 5 / 5 *(0/5 complete)* | **5 / 5 (100%)** | **5 / 5** (**51 / 51** cubes verified on `n_points` & `y_sum`) | Traversed all `liquid chromatography document` and `measurement document` trees + nested `device control` data cubes (`30 + 6 + 6 + 6 + 3 = 51` cubes), proper `sample document` titles, `Seconds -> Minutes` conversion |
 | **Modern FPLC `.zip`** | 0 / 5 | **5 / 5 (100%)** | **5 / 5** (**50 / 50** binary curves verified, `< 1e-6`) | Parses ALL `<Chromatogram>` XMLs in multi-chrom bundles (including `Column Performance Test.Xml`), nested curve ZIP extraction (depth `<= 2`, cumulative ratio cap, `<Curve>` cap), strict NRBF validation |
 | **Instrument CSV / TSV** | 5 / 11 | **11 / 11 (100%)** | **11 / 11** (all channels verified on `n_points` & `y_sum`) | UTF-16LE/BE & UTF-8 BOM, 3-row ragged FPLC exports, EU decimal comma (`;`/`\t`), `#`-headers skipping `Point`, headerless numeric, secondary axis `ChannelKind::Other`, stacked tidy CSV categorical split (`noRNA`/`RNA01`) |
 | **Negative / Edge Real Files** | 5 / 5 rejected | **5 / 5 (100%)** | **5 / 5** clean rejections (0 panics) | Verified non-chromatography NetCDF (`madis-sao`, `ichthyop`), non-FPLC ZIP, plate-reader ASM, and authentic OLE2/CFB (`test-ole-file.doc` streams matched `olefile` identically) |
 
-### 2.2 Honest Remaining Codec & Corpus Boundaries
+### 2.2 Honest Remaining Corpus Boundaries
 
-1. **`mzml_pwiz_zstd` (`MS:1003780`, Zstandard compression):** Upstream `osi-ms-core` currently implements uncompressed, `zlib`, `MS-Numpress`, and combined `zlib + Numpress` codecs, but does not yet decode Zstandard (`MS:1003780`). ChromSmith returns a structured `ChromIoError::InvalidXml` error with **0 panics**.
-2. **`mzml_openms_indexed_2_broken`:** Authentic broken-index test fixture whose `<run id="ru_0"></run>` contains zero spectra and zero chromatograms alongside an out-of-range `<indexListOffset>`. ChromSmith cleanly returns `ChromIoError::MissingRequiredSeries` with **0 panics**.
-3. **Legacy OLE2 `.res` real purification binaries:** ChromSmith's pure-Rust OLE2/CFB v3/v4 structural container reader (`LegacyResCompound::read_cfb_streams`) was verified against `olefile` on an authentic BSD-2-Clause OLE2 document (`test-ole-file.doc`) with exact directory-tree stream parity and clean rejection on non-chromatography streams. Real third-party legacy `.res` instrument files available publicly carry GPL-only licenses incompatible with ChromSmith's strict permissive corpus policy, so only clean-room synthetic `.res` fixtures and the permissive OLE2 container are used for automated V&V.
+1. **`mzml_openms_indexed_2_broken`:** Authentic broken-index test fixture whose `<run id="ru_0"></run>` contains zero spectra and zero chromatograms alongside an out-of-range `<indexListOffset>`. ChromSmith cleanly returns `ChromIoError::MissingRequiredSeries` with **0 panics**.
+2. **Legacy OLE2 `.res` real purification binaries:** ChromSmith's pure-Rust OLE2/CFB v3/v4 structural container reader (`LegacyResCompound::read_cfb_streams`) was verified against `olefile` on an authentic BSD-2-Clause OLE2 document (`test-ole-file.doc`) with exact directory-tree stream parity and clean rejection on non-chromatography streams. Real third-party legacy `.res` instrument files available publicly carry GPL-only licenses incompatible with ChromSmith's strict permissive corpus policy, so only clean-room synthetic `.res` fixtures and the permissive OLE2 container are used for automated V&V.
 
 ---
 
@@ -81,6 +80,15 @@ ChromSmith was independently audited and verified against **54 unique, deduplica
 
 ![Real Public Chromatography Traces Showcase](benchmarks/real_chromatograms_showcase.png)
 
+### 3.3 Pure-Rust Zstandard (`MS:1003780/1003781`) & Real-Data MS1/MS2/Dynamic EIC Oracle
+
+- **`pwiz_zstd_io.mzML` (`MS:1003781` byte-shuffled 64-bit m/z + `MS:1003780` 32-bit intensity, 1,006 points):** Verified element-by-element against Python `zstandard` + NumPy byte-unshuffle (`max_abs_diff_mz = 0.0`, `max_abs_diff_intensity = 0.0`, strictly monotonic m/z = `True`, status = **PASS**).
+
+| Real `.mzML` Dataset | MS1 Scans (Rust/Py) | MS2 Scans (Rust/Py) | Sample MS1 Peaks (Rel. Diff) | Dynamic EIC Oracle (Pts & Sum Rel. Diff) | Status |
+| --- | :---: | :---: | :---: | --- | :---: |
+| `mzml_pwiz_small_1_1` | 14/14 | 34/34 | 19914 (`0.0`) | `m/z 810.4153` (+/- 25 ppm): 14/14 pts (`0.0`) | PASS |
+| `mzml_zenodo_microalgae_lcms` | 904/904 | 269/269 | 40 (`0.0`) | `m/z 123.0792` (+/- 20 ppm): 904/904 pts (`0.0`) | PASS |
+
 ---
 
 ## 4. Security, Scientific & Renderer Audit Remediation Summary
@@ -108,7 +116,7 @@ All 54 deduplicated datasets (0 duplicate SHA-256 hashes) are fetched dynamicall
 | -: | --- | --- | --- | --- | --- | -: | :---: | -: | -: | --- |
 | 1 | `mzml_pwiz_tiny_1_1` | `mzml` | `instrument` | ProteoWizard/pwiz | Apache-2.0 | 25,072 | PASS | 2 | 0 | ch=2 (Srm/Tic), max_i_sum_rel_diff=0.00e+00 |
 | 2 | `mzml_pwiz_small_1_1` | `mzml` | `instrument` | ProteoWizard/pwiz | Apache-2.0 | 5,103,183 | PASS | 1 | 6 | ch=1 (Tic), max_i_sum_rel_diff=3.80e-08 |
-| 3 | `mzml_pwiz_zstd` | `mzml` | `instrument` | ProteoWizard/pwiz | Apache-2.0 | 10,720 | GAP* | 0 | — | invalid XML document: missing or invalid parameter unsupported binaryDataArray compression scheme in mzml |
+| 3 | `mzml_pwiz_zstd` | `mzml` | `instrument` | ProteoWizard/pwiz | Apache-2.0 | 10,720 | PASS | 1 | — | ch=1 (Tic), max_i_sum_rel_diff=0.00e+00 |
 | 4 | `mzml_openms_uv_vis_pda` | `mzml` | `instrument` | OpenMS/OpenMS | BSD-3-Clause | 57,960 | PASS | 1 | 16 | ch=1 (Other), max_i_sum_rel_diff=7.02e-08 |
 | 5 | `mzml_openms_mrm_srm` | `mzml` | `instrument` | OpenMS/OpenMS | BSD-3-Clause | 433,117 | PASS | 3 | 372 | ch=3 (Srm), max_i_sum_rel_diff=0.00e+00 |
 | 6 | `mzml_openms_chrom_only` | `mzml` | `instrument` | OpenMS/OpenMS | BSD-3-Clause | 47,820 | PASS | 18 | 1 | ch=18 (Other), max_i_sum_rel_diff=2.61e-16 |
