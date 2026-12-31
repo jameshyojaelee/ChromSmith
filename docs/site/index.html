@@ -331,7 +331,7 @@
     <main class="wrap">
       <section class="hero">
         <div class="badge-row">
-          <span class="pill">v0.1.0</span>
+          <span class="pill">v0.2.0</span>
           <span class="pill pill-ok">MIT Clean-Room · 0% GPL/LGPL/ODbL</span>
           <span class="pill pill-ok">#![forbid(unsafe_code)]</span>
           <span class="pill pill-warn">Research &amp; Process-Development Use Only (Non-GMP)</span>
@@ -350,7 +350,7 @@
       </section>
 
       <section id="modes">
-        <h2>Four Integrated Chromatography Workflows</h2>
+        <h2>Five Integrated Chromatography Workflows</h2>
         <div class="grid-4">
           <article class="card">
             <h3>1. Protein Purification</h3>
@@ -358,15 +358,19 @@
           </article>
           <article class="card">
             <h3>2. Chiral &amp; Analytical HPLC</h3>
-            <p>Racemate-verified enantiomeric excess (%ee) with RT window matching, Exponential Tangent Skim vs. Perpendicular Drop comparison, overflow-proof <code>erfcx</code> EMG fitting, and USP &lt;621&gt; / Legacy / Foley&ndash;Dorsey badges.</p>
+            <p>Interactive manual peak dragging, add/split/merge editing, manual baseline anchors, racemate-verified %ee with RT window matching, Tangent Skim vs. Perpendicular Drop, overflow-proof <code>erfcx</code> EMG fitting, and USP &lt;621&gt; / Legacy / Foley&ndash;Dorsey badges.</p>
           </article>
           <article class="card">
-            <h3>3. Biologics SEC &amp; Calibration</h3>
+            <h3>3. Sequence Batch Tables</h3>
+            <p>Multi-injection standards, blanks, QCs, and unknowns with reusable <code>.chrommethod.json</code> templates, heteroscedastic WLS calibration, dilution &amp; carryover checks, RFC-4180 CSV export, and Vector PDF 1.4 batch reports.</p>
+          </article>
+          <article class="card">
+            <h3>4. Biologics SEC &amp; Calibration</h3>
             <p>Multi-run thermal stress overlays with formulation blank subtraction, excipient masking, editable HMW/Monomer/LMW windows, Total Area Recovery frit-loss alerts, and WLS (1/x, 1/x&sup2;) ICH Q2(R2) calibration.</p>
           </article>
           <article class="card">
-            <h3>4. 3D PDA &amp; LC-MS</h3>
-            <p>Lazy-streaming indexed <code>.mzML</code> (zlib + MS-Numpress) and <code>MS:1000804</code> 3D PDA heatmaps with unit-aware saturation guards, gradient-interpolated cosine homogeneity, and permanent isomer caveats.</p>
+            <h3>5. 3D PDA &amp; LC-MS</h3>
+            <p>Lazy-streaming indexed <code>.mzML</code> (zlib, MS-Numpress, pure-Rust Zstandard <code>MS:1003780..1003785</code>), MS1/MS2 scan inspection, dynamic EIC extraction, exact-mass ESI adduct / HRMS isotope matching, and <code>MS:1000804</code> 3D PDA heatmaps.</p>
           </article>
         </div>
       </section>
@@ -375,11 +379,12 @@
         <h2>Verified Against Real Public Chromatography Data</h2>
         <div class="kpi-row">
           <div class="kpi"><strong>54</strong><span>Unique public files (0 dup SHA-256)</span></div>
-          <div class="kpi"><strong>47 / 49</strong><span>Positive files parsed &amp; verified (95.9%)</span></div>
-          <div class="kpi"><strong>175 / 175</strong><span>Series cross-checked (0 vacuous)</span></div>
+          <div class="kpi"><strong>48 / 49</strong><span>Positive files parsed &amp; verified (98.0%)</span></div>
+          <div class="kpi"><strong>176 / 176</strong><span>Series cross-checked (0 vacuous)</span></div>
+          <div class="kpi"><strong>0.00e+00</strong><span>Zstd mzML diff vs zstandard + NumPy</span></div>
           <div class="kpi"><strong>&le; 1.21e-15</strong><span>erfcx / EMG oracle err vs SciPy</span></div>
           <div class="kpi"><strong>100 / 100</strong><span>CHROM-100 analytical &amp; security suite</span></div>
-          <div class="kpi"><strong>0 / 0</strong><span>Panics &amp; NaN/Inf outputs (1.83 s)</span></div>
+          <div class="kpi"><strong>0 / 0</strong><span>Panics &amp; NaN/Inf outputs (2.42 s)</span></div>
         </div>
         <div class="grid-2">
           <figure>
@@ -406,7 +411,7 @@
             </thead>
             <tbody>
               <tr><td><code>.chrom</code> / <code>.chromz</code></td><td>Read &amp; Write</td><td>SHA-256 verified JSON and portable ZIP bundles with strict bomb guards</td></tr>
-              <tr><td><code>.mzML</code> (LC-MS, SRM, 3D PDA)</td><td>Streaming Read</td><td>Powered by public <code>osi-ms-core</code>; zlib, MS-Numpress, <code>MS:1000804</code> PDA, stale-index fallback</td></tr>
+              <tr><td><code>.mzML</code> (LC-MS, SRM, 3D PDA, Zstd)</td><td>Streaming Read</td><td>Powered by public <code>osi-ms-core</code> + pure-Rust <code>ruzstd</code>; zlib, MS-Numpress, Zstandard (<code>MS:1003780..1003785</code>), MS1/MS2 &amp; dynamic EIC, <code>MS:1000804</code> PDA, stale-index fallback</td></tr>
               <tr><td>ANDI <code>.cdf</code> (E1947 / E1948)</td><td>Read</td><td>NetCDF-3 CDF-1/CDF-2, unlimited record dims, <code>scale_factor</code>/<code>add_offset</code></td></tr>
               <tr><td>Allotrope ASM <code>.json</code></td><td>Read</td><td>Multi-document, multi-cube LC &amp; detector traversal (51/51 real cubes verified)</td></tr>
               <tr><td>Modern FPLC <code>.zip</code> &amp; CSV/TSV</td><td>Read</td><td>Multi-XML + nested NRBF curves; UTF-16LE ragged exports, EU decimal comma, <code>#</code>-headers</td></tr>
@@ -435,7 +440,7 @@
 
     <footer>
       <div class="wrap">
-        <strong>ChromSmith v0.1.0</strong> &middot; MIT License &middot; Bio for Humanity / Open Science Infra.
+        <strong>ChromSmith v0.2.0</strong> &middot; MIT License &middot; Bio for Humanity / Open Science Infra.
         Research &amp; Process-Development Use Only (Non-GMP Release). Independent clean-room implementation; not affiliated with or endorsed by any commercial chromatography software or instrument vendor.
       </div>
     </footer>

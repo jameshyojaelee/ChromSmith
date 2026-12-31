@@ -87,7 +87,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "chrom-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrom-dsp",
  "chrom-engine",
@@ -101,7 +101,7 @@ dependencies = [
 
 [[package]]
 name = "chrom-dsp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrom-model",
  "serde",
@@ -111,7 +111,7 @@ dependencies = [
 
 [[package]]
 name = "chrom-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrom-dsp",
  "chrom-io",
@@ -126,7 +126,7 @@ dependencies = [
 
 [[package]]
 name = "chrom-io"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64",
  "chrom-model",
@@ -141,7 +141,7 @@ dependencies = [
 
 [[package]]
 name = "chrom-model"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -153,7 +153,7 @@ dependencies = [
 
 [[package]]
 name = "chrom-render"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrom-dsp",
  "chrom-model",

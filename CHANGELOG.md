@@ -2,6 +2,19 @@
 
 All notable changes to ChromSmith are documented in this file.
 
+## [0.2.0] — 2026-12-31
+
+### Added
+- **Pure-Rust Zstandard `.mzML` codec (`MS:1003780..1003785`)** in `chrom-io/src/mzml_zstd.rs` powered by MIT `ruzstd v0.9.1` (`#![forbid(unsafe_code)]`), including byte-unshuffle decoding (`MS:1003781`), multiline `<referenceableParamGroup>` handling, self-closing `<binaryDataArray/>` passthrough, and cumulative decompression-bomb / ratio guards (`pwiz_zstd_io.mzML` verified at `0.00e+00` diff vs. Python `zstandard` + NumPy).
+- **MS1/MS2 spectrum inspection, dynamic EIC & exact-mass ESI adduct / HRMS isotope matching** (`chrom-io`, CLI `ms-scans` / `ms-spectrum` / `extract-eic`, `MsSpectrumCanvas`, upgraded `PdaLcMsView`) verified against `pyteomics` (`mzml_pwiz_small_1_1` `14/14` MS1 / `34/34` MS2 / `19,914`-peak scan, `mzml_zenodo_microalgae_lcms` `904/904` MS1 / `269/269` MS2, dynamic EIC `0.0` rel. diff).
+- **Interactive manual peak & baseline editing** (`chrom-model/src/edits.rs`, `chrom-dsp/src/integration.rs`, interactive `ChromCanvas` handles, add/split/merge peaks, manual baseline anchors, RT crosshair cursor, SVG/PDF rendering, and undo/redo integration).
+- **Multi-injection sequence batch tables & reusable `.chrommethod.json` templates** (`chrom-dsp/src/sequence.rs`, CLI `sequence`, `SequenceBatchView`, Vector PDF 1.4 batch report, RFC-4180 CSV export, 6th deterministic wet-lab demo `analytical_sequence_batch` with 12 injections).
+- **Desktop IPC & UI parity:** 5 studio workflows (`Purification`, `Analytical & Chiral`, `Sequence Batch`, `Biologics SEC`, `3D PDA & LC-MS`), multi-file open/batch import, and strict `HrmsMatchReport` / `IsotopePeakMatch` Rust↔TS serde contract parity.
+
+### Security & Hardening
+- Hard validation caps on untrusted `.chrommethod.json` and `compute_baseline()` (`MAX_BASELINE_ITER = 500`, `MAX_ROLLING_BALL_WINDOW = 50_000`, positive finite `lambda`/`tol`, `0 < p < 1`), non-ISTD target enforcement, and finite non-negative checks on `nominal_conc_by_compound`.
+- Multiline XML `<referenceableParamGroup>` whitespace handling and self-closing `<binaryDataArray/>` preservation in the Zstd `.mzML` transcoder.
+
 ## [0.1.0] — 2026-12-30
 
 ### Added

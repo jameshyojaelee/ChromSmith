@@ -8,7 +8,7 @@ ChromSmith is distributed under the **MIT License** ([`LICENSE`](LICENSE)). Its 
 | :--- | :--- | :--- |
 | `osi-ms-core` ([`jameshyojaelee/osi`](https://github.com/jameshyojaelee/osi)) | MIT / Apache-2.0 | Streaming `<indexedmzML>` / `.mzML` parser (`zlib` + `MS-Numpress`) |
 | `serde`, `serde_json`, `thiserror`, `clap`, `uuid`, `base64` | MIT OR Apache-2.0 | Serialization, errors, CLI, identifiers, codecs |
-| `sha2`, `crc32fast`, `flate2` | MIT OR Apache-2.0 | Integrity hashing, CRC-32, Deflate/zlib |
+| `sha2`, `crc32fast`, `flate2`, `ruzstd` | MIT OR Apache-2.0 (`ruzstd`: MIT) | Integrity hashing, CRC-32, Deflate/zlib, pure-Rust Zstandard `.mzML` decoding |
 | `tauri`, `rfd` (desktop host only) | MIT / Apache-2.0 | Native window shell & OS file dialogs |
 | `react`, `react-dom`, `vite`, `typescript` (UI only) | MIT / Apache-2.0 | Studio frontend & build toolchain |
 

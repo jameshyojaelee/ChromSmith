@@ -1,6 +1,6 @@
 {
   "name": "@chromsmith/desktop",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "ChromSmith Desktop — 120 Hz Tauri v2 Liquid Purification, Chiral HPLC, Biologics SEC & 3D PDA Studio",

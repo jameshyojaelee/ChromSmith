@@ -256,7 +256,7 @@ export const App: React.FC = () => {
         <div className="brand-group">
           <div className="brand-mark">CS</div>
           <div>
-            <div className="brand-title">ChromSmith v0.2-dev</div>
+            <div className="brand-title">ChromSmith v0.2</div>
             <div className="brand-sub">
               {isTauriRuntime() ? "Native Rust + osi-ms-core + ruzstd" : "120 Hz Browser Studio Preview"}
             </div>
@@ -597,7 +597,7 @@ export const App: React.FC = () => {
       <footer className="studio-footer">
         <span className="posture-badge">{POSTURE_NOTICE}</span>
         <span>
-          ChromSmith v0.2-dev · MIT Clean-Room · OSI Handoffs (pStash :47821 · SigCurve :47841 ·
+          ChromSmith v0.2.0 · MIT Clean-Room · OSI Handoffs (pStash :47821 · SigCurve :47841 ·
           Pixelogy :47851 · FigSmith :47861)
         </span>
       </footer>
